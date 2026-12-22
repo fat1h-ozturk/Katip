@@ -3,7 +3,7 @@ System Tray Icon and context menu for Katip.
 """
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QBrush, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 class TrayIcon(QSystemTrayIcon):
@@ -15,6 +15,7 @@ class TrayIcon(QSystemTrayIcon):
     result_requested = Signal()
     quit_requested = Signal()
     cancel_requested = Signal()
+    update_check_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,38 +30,48 @@ class TrayIcon(QSystemTrayIcon):
         self.activated.connect(self._on_activated)
 
     def _create_icons(self) -> None:
-        """Procedurally draws high-DPI tray icons."""
-        # 1. Idle Icon (Violet mic/circle)
+        """Procedurally draws high-DPI tray icons matching the dark Zinc UI."""
+        bars = [
+            (15, 27, 4, 12, "#a1a1aa"),
+            (22, 21, 4, 24, "#e4e4e7"),
+            (29, 16, 6, 34, "#fafafa"),
+            (38, 23, 4, 20, "#e4e4e7"),
+            (45, 28, 4, 10, "#a1a1aa"),
+        ]
+
+        # 1. Idle Icon (Dark Zinc squircle + white waveform + red indicator dot)
         pix = QPixmap(64, 64)
         pix.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pix)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Outer ring
+        painter.setPen(QPen(QColor("#52525b"), 2.5))
+        painter.setBrush(QBrush(QColor("#18181b")))
+        painter.drawRoundedRect(5, 5, 54, 54, 14, 14)
+
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(99, 102, 241)))  # Indigo
-        painter.drawRoundedRect(8, 8, 48, 48, 14, 14)
+        for x, y, w, h, color in bars:
+            painter.setBrush(QBrush(QColor(color)))
+            painter.drawRoundedRect(x, y, w, h, w / 2, w / 2)
 
-        # Microphone capsule
-        painter.setBrush(QBrush(QColor(255, 255, 255)))
-        painter.drawRoundedRect(25, 18, 14, 20, 7, 7)
-
-        # Microphone stand base
-        painter.drawRect(29, 41, 6, 6)
-        painter.drawRect(23, 47, 18, 3)
+        painter.setBrush(QBrush(QColor("#ef4444")))
+        painter.drawEllipse(44, 11, 8, 8)
         painter.end()
         self.icon_idle = QIcon(pix)
 
-        # 2. Recording Icon (Red pulsating dot)
+        # 2. Recording Icon (Red squircle + crisp white waveform)
         pix_rec = QPixmap(64, 64)
         pix_rec.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pix_rec)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(239, 68, 68)))  # Red
-        painter.drawEllipse(10, 10, 44, 44)
-        painter.setBrush(QBrush(QColor(255, 255, 255)))
-        painter.drawEllipse(22, 22, 20, 20)
+        painter.setBrush(QBrush(QColor("#ef4444")))
+        painter.drawRoundedRect(5, 5, 54, 54, 14, 14)
+
+        painter.setBrush(QBrush(QColor("#fafafa")))
+        for x, y, w, h, _ in bars:
+            painter.drawRoundedRect(x, y, w, h, w / 2, w / 2)
         painter.end()
         self.icon_recording = QIcon(pix_rec)
 
@@ -131,6 +142,10 @@ class TrayIcon(QSystemTrayIcon):
         self.settings_action = QAction("⚙️ Ayarlar...", self)
         self.settings_action.triggered.connect(self.settings_requested.emit)
         self.menu.addAction(self.settings_action)
+
+        self.update_action = QAction("🔄 Güncelleme Denetle", self)
+        self.update_action.triggered.connect(self.update_check_requested.emit)
+        self.menu.addAction(self.update_action)
 
         result_action = QAction("Son Sonuç / Kaydı Kurtar...", self)
         result_action.triggered.connect(self.result_requested.emit)

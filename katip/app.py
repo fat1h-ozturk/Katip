@@ -50,6 +50,7 @@ class WorkerSignals(QObject):
     notify_received = Signal()
     settings_received = Signal()
     update_available = Signal(str, str)
+    update_check_status = Signal(str)
     notice = Signal(str)
 
 class KatipApp:
@@ -90,8 +91,12 @@ class KatipApp:
         self.signals.notify_received.connect(self._on_notify_running)
         self.signals.settings_received.connect(self.open_settings)
         self.signals.update_available.connect(self._on_update_available)
+        self.signals.update_check_status.connect(self._on_update_check_status)
         self.signals.notice.connect(self._notify_recovery)
         self.update_toast = None
+        self._pending_update_click_url: Optional[str] = None
+        self._notified_update_version: Optional[str] = None
+        self._update_check_in_progress = False
 
         # Core Engines
         self.sound = SoundPlayer(enabled=self.config.get("sound_effects", True))
@@ -115,6 +120,8 @@ class KatipApp:
         self.tray.quit_requested.connect(self.quit)
         self.tray.cancel_requested.connect(self.cancel_processing)
         self.tray.result_requested.connect(self.show_last_result)
+        self.tray.update_check_requested.connect(lambda: self._check_for_updates(manual=True))
+        self.tray.messageClicked.connect(self._on_tray_message_clicked)
         self.tray.show()
 
         self.settings_dialog: Optional[SettingsDialog] = None
@@ -158,8 +165,12 @@ class KatipApp:
         if self.config.secret_error:
             QTimer.singleShot(600, lambda: self._notify_recovery(self.config.secret_error))
 
-        # Check for updates in background shortly after launch
+        # Check for updates in background shortly after launch and every 4 hours
         QTimer.singleShot(2500, self._check_for_updates)
+        self._update_timer = QTimer()
+        self._update_timer.setInterval(4 * 60 * 60 * 1000)
+        self._update_timer.timeout.connect(self._check_for_updates)
+        self._update_timer.start()
 
     def _new_recorder(self) -> AudioRecorder:
         return AudioRecorder(
@@ -607,16 +618,37 @@ class KatipApp:
         self.tray.showMessage("Kâtip", self.last_error, QSystemTrayIcon.MessageIcon.Information, 6000)
 
     def _notify_recovery(self, message: str) -> None:
+        self._pending_update_click_url = None
         self.tray.showMessage("Kâtip", message, QSystemTrayIcon.MessageIcon.Warning, 6000)
 
-    def _check_for_updates(self) -> None:
-        """Launches background thread to check for latest release."""
-        threading.Thread(target=self._update_checker_worker, daemon=True).start()
+    def _on_update_check_status(self, message: str) -> None:
+        self._pending_update_click_url = None
+        self.tray.showMessage("Kâtip", message, QSystemTrayIcon.MessageIcon.Information, 5000)
 
-    def _update_checker_worker(self) -> None:
+    def _on_tray_message_clicked(self) -> None:
+        url = getattr(self, "_pending_update_click_url", None)
+        if not url:
+            return
+        self._pending_update_click_url = None
+        try:
+            from .desktop import open_url
+            open_url(url)
+        except Exception:
+            pass
+
+    def _check_for_updates(self, manual: bool = False) -> None:
+        """Launches background thread to check for latest release."""
+        if getattr(self, "_update_check_in_progress", False):
+            return
+        self._update_check_in_progress = True
+        threading.Thread(target=self._update_checker_worker, args=(manual,), daemon=True).start()
+
+    def _update_checker_worker(self, manual: bool = False) -> None:
         import re
         import requests
         from . import __version__
+        app_diag = getattr(self, "app_diagnostics", None)
+        status_signal = getattr(self.signals, "update_check_status", None)
         try:
             resp = requests.get(
                 "https://api.github.com/repos/fat1h-ozturk/Katip/releases/latest",
@@ -633,28 +665,40 @@ class KatipApp:
                     return tuple(map(int, match.groups())) if match else (0, 0, 0)
 
                 if latest_tag and parse_v(latest_tag) > parse_v(__version__):
-                    self.signals.update_available.emit(latest_tag, release_url)
-        except Exception:
-            pass
+                    if manual or getattr(self, "_notified_update_version", None) != latest_tag:
+                        self._notified_update_version = latest_tag
+                        self.signals.update_available.emit(latest_tag, release_url)
+                elif manual and status_signal is not None:
+                    status_signal.emit(f"Kâtip güncel (v{__version__}).")
+            else:
+                if app_diag is not None:
+                    app_diag.event("update_check_failed", status=resp.status_code)
+                if manual and status_signal is not None:
+                    status_signal.emit(f"Güncelleme denetlenemedi (HTTP {resp.status_code}).")
+        except Exception as exc:
+            if app_diag is not None:
+                app_diag.event("update_check_failed", error=type(exc).__name__)
+            if manual and status_signal is not None:
+                status_signal.emit("Güncelleme denetlenemedi. İnternet bağlantınızı kontrol edin.")
+        finally:
+            self._update_check_in_progress = False
 
     def _on_update_available(self, new_version: str, release_url: str) -> None:
         """Triggered on GUI thread when a new version is detected."""
         # Native OS system tray notification
+        self._pending_update_click_url = release_url
         self.tray.showMessage(
             f"⚡ Yeni Güncelleme: {new_version}",
             "Güncellemek için yeni sürümü kurun. Ayrıntılar için tıklayın.",
             QSystemTrayIcon.MessageIcon.Information,
             12000,
         )
-        try:
-            from .desktop import open_url
-            self.tray.messageClicked.connect(lambda: open_url(release_url))
-        except Exception:
-            pass
 
         # Floating toast notification in top-right corner
         try:
             from .ui.toast import UpdateNotificationToast
+            if self.update_toast is not None:
+                self.update_toast.close()
             self.update_toast = UpdateNotificationToast(new_version, release_url)
             self.update_toast.show()
         except Exception as error:
@@ -984,6 +1028,10 @@ class KatipApp:
             self.show_last_result()
             return
         self.session.transition(State.SHUTTING_DOWN)
+        if getattr(self, "_update_timer", None) is not None:
+            self._update_timer.stop()
+        if getattr(self, "update_toast", None) is not None:
+            self.update_toast.close()
         self.hotkey_mgr.stop()
         if hasattr(self.pill, "close"):
             self.pill.close()

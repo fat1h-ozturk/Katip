@@ -25,10 +25,13 @@ class UpdateNotificationToast(QWidget):
         self.new_version = new_version
 
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         self.setStyleSheet("""
             QWidget#toastCard {
@@ -100,7 +103,7 @@ class UpdateNotificationToast(QWidget):
 
         # Body row
         if sys.platform.startswith("linux"):
-            body_text = "Güncellemek için yeni .rpm paketini kurun."
+            body_text = "Güncellemek için yeni Linux paketini (.rpm / .pkg.tar.zst) kurun."
         elif sys.platform == "darwin":
             body_text = "Güncellemek için yeni .dmg paketini kurun."
         else:

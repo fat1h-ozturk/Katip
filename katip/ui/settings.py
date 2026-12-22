@@ -366,7 +366,7 @@ class SettingsDialog(QDialog):
 
         # Bottom Buttons
         btn_layout = QHBoxLayout()
-        self.test_paste_btn = QPushButton("📋 Metin Enjeksiyonunu Test Et")
+        self.test_paste_btn = QPushButton("📋 Otomatik Yapıştırmayı Test Et")
         self.test_paste_btn.clicked.connect(self._test_injection)
 
         self.save_btn = QPushButton("Kaydet")

@@ -55,3 +55,64 @@ def test_toast_download_triggers_open_url(monkeypatch):
     toast = UpdateNotificationToast("v0.4.2", "https://github.com/fat1h-ozturk/Katip/releases/tag/v0.4.2")
     toast._on_download_clicked()
     assert urls_opened == ["https://github.com/fat1h-ozturk/Katip/releases/tag/v0.4.2"]
+
+
+def test_update_checker_deduplicates_auto_notifications_but_allows_manual(monkeypatch):
+    url = 'https://github.com/fat1h-ozturk/Katip/releases/tag/v99.0.0'
+    response = Mock(status_code=200, json=lambda: {'tag_name': 'v99.0.0', 'html_url': url})
+    monkeypatch.setattr('requests.get', Mock(return_value=response))
+
+    app = object.__new__(KatipApp)
+    app.signals = SimpleNamespace(update_available=Mock(), update_check_status=Mock())
+    app._notified_update_version = None
+    app._update_check_in_progress = False
+
+    app._update_checker_worker(manual=False)
+    app._update_checker_worker(manual=False)
+    assert app.signals.update_available.emit.call_count == 1
+
+    app._update_checker_worker(manual=True)
+    assert app.signals.update_available.emit.call_count == 2
+
+
+def test_update_checker_manual_up_to_date_and_error_diagnostics(monkeypatch):
+    up_to_date = Mock(status_code=200, json=lambda: {'tag_name': f'v{__version__}', 'html_url': 'https://example.com'})
+    monkeypatch.setattr('requests.get', Mock(return_value=up_to_date))
+
+    app = object.__new__(KatipApp)
+    app.signals = SimpleNamespace(update_available=Mock(), update_check_status=Mock())
+    app.app_diagnostics = Mock()
+    app._notified_update_version = None
+    app._update_check_in_progress = False
+
+    app._update_checker_worker(manual=True)
+    app.signals.update_check_status.emit.assert_called_once_with(f"Kâtip güncel (v{__version__}).")
+
+    monkeypatch.setattr('requests.get', Mock(return_value=Mock(status_code=403)))
+    app.signals.update_check_status.emit.reset_mock()
+    app._update_checker_worker(manual=True)
+    app.app_diagnostics.event.assert_called_with("update_check_failed", status=403)
+    app.signals.update_check_status.emit.assert_called_once_with("Güncelleme denetlenemedi (HTTP 403).")
+
+
+def test_tray_message_clicked_fires_once_and_does_not_leak(monkeypatch):
+    urls_opened = []
+    monkeypatch.setattr("katip.desktop.open_url", lambda url: urls_opened.append(url))
+
+    app = object.__new__(KatipApp)
+    app._pending_update_click_url = "https://github.com/fat1h-ozturk/Katip/releases/tag/v99.0.0"
+
+    app._on_tray_message_clicked()
+    app._on_tray_message_clicked()
+    assert urls_opened == ["https://github.com/fat1h-ozturk/Katip/releases/tag/v99.0.0"]
+
+
+def test_toast_uses_non_activating_tool_flags():
+    from PySide6.QtCore import Qt
+
+    toast = UpdateNotificationToast("v0.4.9", "https://github.com/fat1h-ozturk/Katip/releases/tag/v0.4.9")
+    flags = toast.windowFlags()
+    assert bool(flags & Qt.WindowType.Tool)
+    assert bool(flags & Qt.WindowType.WindowDoesNotAcceptFocus)
+    assert toast.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    toast.close()
