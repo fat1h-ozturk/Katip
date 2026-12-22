@@ -58,6 +58,22 @@ def parse_vocabulary_aliases(text: str) -> dict[str, str]:
             raise ValueError("Yazım eşleşmeleri en fazla 100 kayıt olabilir.")
     return aliases
 
+class _PasteTestLineEdit(QLineEdit):
+    """Test input that also accepts Ctrl+Shift+V for Linux Terminal Compatibility Mode."""
+
+    def keyPressEvent(self, event) -> None:
+        mods = event.modifiers()
+        if (
+            event.key() == Qt.Key.Key_V
+            and bool(mods & Qt.KeyboardModifier.ControlModifier)
+            and bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        ):
+            self.paste()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class SettingsDialog(QDialog):
     """Settings modal window for configuring Katip."""
 
@@ -711,7 +727,7 @@ class SettingsDialog(QDialog):
                                 terminal_paste_mode=self.terminal_paste_check.isChecked())
         # An editable test field inside this dialog makes the destination explicit.
         if self._injection_target is None:
-            self._injection_target = QLineEdit(self)
+            self._injection_target = _PasteTestLineEdit(self)
             self._injection_target.setPlaceholderText("Yapıştırma testi hedefi")
             self.layout().addWidget(self._injection_target)
         target = self._injection_target

@@ -11,7 +11,13 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from katip import hotkey
-from katip.platform.shortcuts import PortalLost, PortalUnavailable, ShortcutPortal
+from katip.platform.shortcuts import (
+    PortalLost,
+    PortalUnavailable,
+    ShortcutPortal,
+    bound_trigger_description,
+    hotkey_to_qt_key,
+)
 
 try:
     from dbus_next import Message, MessageType, Variant
@@ -329,3 +335,74 @@ def test_gtk_helper_prints_ready_only_with_layer_shell(monkeypatch, capsys, supp
         import katip.ui
         if hasattr(katip.ui, 'overlay_gtk'):
             delattr(katip.ui, 'overlay_gtk')
+
+
+def test_hotkey_to_qt_key_maps_common_combinations():
+    assert hotkey_to_qt_key('Ctrl+Alt+Space') == (0x04000000 | 0x08000000 | 0x20)
+    assert hotkey_to_qt_key('Ctrl+Alt+K') == (0x04000000 | 0x08000000 | ord('K'))
+    assert hotkey_to_qt_key('Super+Shift+F9') == (0x10000000 | 0x02000000 | (0x01000030 + 8))
+    assert hotkey_to_qt_key('') is None
+    assert hotkey_to_qt_key('Ctrl+Alt') is None
+
+
+def test_bound_trigger_description_handles_bound_unbound_and_missing():
+    assert bound_trigger_description({}) is None
+    unbound = {'shortcuts': [('dictation', {'trigger_description': ''})]}
+    assert bound_trigger_description(unbound) == ''
+    bound = {'shortcuts': [('dictation', {'trigger_description': 'Ctrl+Alt+K'})]}
+    assert bound_trigger_description(bound) == 'Ctrl+Alt+K'
+
+
+@needs_dbus
+def test_portal_reports_unbound_on_conflict_and_rebinds_on_kde_when_free(monkeypatch):
+    class UnboundBus(FakeBus):
+        def __init__(self, kde_available):
+            self.kde_available = kde_available
+            self.set_foreign_calls = []
+            stop_after = lambda b: stop.set()
+            super().__init__({'CreateSession': 0, 'BindShortcuts': 0}, after_bind=stop_after)
+
+        async def call(self, message):
+            if message.member == 'isGlobalShortcutAvailable':
+                return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[self.kde_available])
+            if message.member == 'setForeignShortcut':
+                self.set_foreign_calls.append(message.body)
+                return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[])
+            if message.member == 'BindShortcuts':
+                self.calls.append(message)
+                token = message.body[-1]['handle_token'].value
+                self.signal(
+                    f'/org/freedesktop/portal/desktop/request/1_42/{token}',
+                    'org.freedesktop.portal.Request',
+                    'Response',
+                    'ua{sv}',
+                    [0, {'shortcuts': Variant('a(sa{sv})', [['dictation', {'trigger_description': Variant('s', '')}]])}],
+                )
+                asyncio.get_running_loop().call_later(.05, self.after_bind, self)
+                return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[])
+            return await super().call(message)
+
+    monkeypatch.setenv('XDG_SESSION_TYPE', 'wayland')
+    monkeypatch.setenv('XDG_CURRENT_DESKTOP', 'KDE')
+    monkeypatch.delenv('KATIP_PROFILE', raising=False)
+
+    # Case 1: Shortcut conflicted in KDE -> portal_unbound
+    stop = threading.Event()
+    statuses = []
+    bus_conflict = UnboundBus(kde_available=False)
+    monkeypatch.setattr('dbus_next.aio.MessageBus', lambda: bus_conflict)
+    portal = ShortcutPortal('Ctrl+Alt+Space', Mock(), Mock(), stop, statuses.append)
+    asyncio.run(portal.run())
+    assert statuses == ['portal_unbound']
+    assert bus_conflict.set_foreign_calls == []
+
+    # Case 2: Shortcut free in KDE -> auto-binds via KGlobalAccel -> portal_active
+    stop = threading.Event()
+    statuses = []
+    bus_free = UnboundBus(kde_available=True)
+    monkeypatch.setattr('dbus_next.aio.MessageBus', lambda: bus_free)
+    portal = ShortcutPortal('Ctrl+Alt+K', Mock(), Mock(), stop, statuses.append)
+    asyncio.run(portal.run())
+    assert statuses == ['portal_active']
+    assert len(bus_free.set_foreign_calls) == 1
+    assert bus_free.set_foreign_calls[0][1] == [hotkey_to_qt_key('Ctrl+Alt+K')]

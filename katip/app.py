@@ -417,6 +417,12 @@ class KatipApp:
     def _on_hotkey_health(self, status):
         if status in ("ipc_only", "portal_denied"):
             self._notify_recovery("Genel kısayol kullanılamıyor. Sistem kısayollarına 'katip --toggle' komutunu atayabilirsiniz.")
+        elif status == "portal_unbound":
+            hotkey = self.config.get("hotkey", "Ctrl+Alt+Space")
+            self._notify_recovery(
+                f"Kısayol çakışması: {hotkey} başka bir uygulama tarafından kullanılıyor. "
+                "Ayarlardan farklı bir kısayol seçin veya Sistem Ayarları -> Kısayollar'dan Kâtip'e atayın."
+            )
 
     def _handle_trigger(self, kind, source):
         if kind == "toggle":
@@ -992,9 +998,18 @@ class KatipApp:
         self._codex_service = None
         self._agy_service = None
         # Refresh hotkey manager
+        old_hotkey = getattr(self.hotkey_mgr, "hotkey_str", "")
+        new_hotkey = self.config.get("hotkey", "Ctrl+Alt+Space")
+        if old_hotkey and new_hotkey != old_hotkey:
+            from .platform.shortcuts import sync_kde_shortcut
+            if sync_kde_shortcut(new_hotkey) is False:
+                self._notify_recovery(
+                    f"Kısayol çakışması: {new_hotkey} başka bir uygulama tarafından kullanılıyor. "
+                    "Farklı bir kısayol seçin veya Sistem Ayarları -> Kısayollar'dan atayın."
+                )
         self.hotkey_mgr.stop()
         self.hotkey_mgr = HotkeyManager(
-            hotkey_str=self.config.get("hotkey", "Ctrl+Alt+Space"),
+            hotkey_str=new_hotkey,
             trigger_mode=self.config.get("trigger_mode", "toggle"),
             on_toggle=lambda: self.signals.toggle_received.emit(),
             on_press=lambda: self.signals.start_received.emit(),

@@ -34,12 +34,19 @@ def _portal_keyboard():
     return _remote_desktop
 
 
-def _ydotool_socket_available() -> bool:
+def _ydotool_socket_path() -> Optional[str]:
     candidates = [os.environ.get("YDOTOOL_SOCKET", "")]
     if os.environ.get("XDG_RUNTIME_DIR"):
         candidates.append(os.path.join(os.environ["XDG_RUNTIME_DIR"], ".ydotool_socket"))
     candidates.append("/tmp/.ydotool_socket")
-    return any(path and os.path.exists(path) for path in candidates)
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
+    return None
+
+
+def _ydotool_socket_available() -> bool:
+    return _ydotool_socket_path() is not None
 
 
 def _wait_until(released, timeout=1.0) -> bool:
@@ -276,7 +283,11 @@ class LinuxInjector(BaseInjector):
         # 29=LEFTCTRL, 42=LEFTSHIFT, 47=V
         keys = ["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"] if self.terminal_paste else ["29:1", "47:1", "47:0", "29:0"]
         try:
-            res = _system_run(["ydotool", "key", *keys], capture_output=True, timeout=2)
+            env = clean_environment()
+            socket_path = _ydotool_socket_path()
+            if socket_path and not env.get("YDOTOOL_SOCKET"):
+                env["YDOTOOL_SOCKET"] = socket_path
+            res = _system_run(["ydotool", "key", *keys], capture_output=True, timeout=2, env=env)
             return True if res.returncode == 0 else None
         except subprocess.TimeoutExpired:
             # Keys may already have been sent; never paste a second time through another tool.
