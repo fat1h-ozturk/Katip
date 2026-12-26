@@ -1,4 +1,4 @@
-# 🎙️ Kâtip
+# Kâtip
 
 **Kâtip**, **Linux**, **Windows** ve **macOS** için geliştirilmiş, **Wispr Flow** ve **SuperWhisper** alternatifi, ultra hızlı ve akıllı bir sesli dikte masaüstü asistanıdır.
 
@@ -8,7 +8,7 @@ Güvenilirlik değişiklikleri, otomatik olarak doğrulananlar ve gerçek masaü
 
 ---
 
-## 📥 Hazır Paketleri İndir
+## Hazır Paketleri İndir
 
 Kâtip tamamen bağımsız (**standalone**) paketler olarak yayınlanmaktadır; bilgisayarınıza Python veya harici kütüphane yüklemenize gerek yoktur.
 
@@ -25,7 +25,7 @@ Kâtip tamamen bağımsız (**standalone**) paketler olarak yayınlanmaktadır; 
 
 ---
 
-## ✨ Temel Özellikler
+## Temel Özellikler
 
 - **Çapraz Platform Desteği:** Linux (KDE Plasma Wayland/GNOME/Hyprland), Windows (10/11) ve macOS (Apple Silicon & Intel).
 - **Zengin Yapay Zeka Modeli Seçenekleri:**
@@ -41,17 +41,17 @@ Kâtip tamamen bağımsız (**standalone**) paketler olarak yayınlanmaktadır; 
 - **Odak Kaybetmeyen Yüzen Kapsül (Floating Pill):** Ekranın üstünde beliren, ses dalgası animasyonlu modern arayüz. Yazdığınız pencerenin **odak almaması için platformun desteklediği önlemleri kullanır**.
 - **Otomatik Ses Normalizasyonu (Volume Boost):** Kısık sesli mikrofonları otomatik olarak analiz eder ve en ideal seviyeye yükselterek yapay zekaya iletir.
 - **5 Farklı Yazma Modu (Personas):**
-  - ✍️ **Doğal Dikte (Varsayılan):** Özetlemeden yazım ve noktalamayı düzenler; anlamlı dolguları, vurguları ve belirsizliği korur.
-  - 💬 **Hızlı Mesajlaşma (Chat):** Slack, WhatsApp ve Discord için samimi, akıcı ve dolaysız mesaj dili.
-  - ✉️ **Resmi E-Posta:** Kurumsal, nazik ve paragraflara ayrılmış e-posta metni.
-  - 🤖 **AI Prompt Oluşturucu:** Dağınık sesli düşünceleri yapılandırılmış LLM istemine çevirir.
-  - 📝 **Madde İmleri (Notlar):** Konuşulanları maddeler halinde özetler.
+  - **Doğal Dikte (Varsayılan):** Özetlemeden yazım ve noktalamayı düzenler; anlamlı dolguları, vurguları ve belirsizliği korur.
+  - **Hızlı Mesajlaşma (Chat):** Slack, WhatsApp ve Discord için samimi, akıcı ve dolaysız mesaj dili.
+  - **Resmi E-Posta:** Kurumsal, nazik ve paragraflara ayrılmış e-posta metni.
+  - **AI Prompt Oluşturucu:** Dağınık sesli düşünceleri yapılandırılmış LLM istemine çevirir.
+  - **Madde İmleri (Notlar):** Konuşulanları maddeler halinde özetler.
 - **Özel Kelime Dağarcığı (Custom Vocabulary):** Sık kullandığınız teknik terimler, özel isimler veya kodlama kütüphanelerini tanımlayabilme.
 - **Sistem Tepsisi Entegrasyonu:** Sol tıklamayla anında Ayarlar penceresi, sağ tıklamayla mod değiştirme ve son sonuç kurtarma.
 
 ---
 
-## 🚀 Kullanım Adımları
+## Kullanım Adımları
 
 1. **Uygulamayı Başlatın:**
    - İndirdiğiniz uygulamayı çalıştırın. Görev çubuğunda (sistem tepsisinde) Kâtip mikrofon simgesi belirecektir.
@@ -72,7 +72,7 @@ Kâtip tamamen bağımsız (**standalone**) paketler olarak yayınlanmaktadır; 
 
 ---
 
-## 🛠️ Geliştiriciler İçin (Kaynak Koddan Çalıştırma)
+## Geliştiriciler İçin (Kaynak Koddan Çalıştırma)
 
 Kâtip üzerinde geliştirme yapmak veya kaynak koddan çalıştırmak isterseniz:
 
@@ -118,7 +118,7 @@ Ayar dizinindeki `diagnostics.jsonl` en fazla beş adet 1 MiB dosyaya döner. İ
 
 ---
 
-## ⌨️ Özel Kısayol Tuşu Entegrasyonu (`--toggle`)
+## Özel Kısayol Tuşu Entegrasyonu (`--toggle`)
 
 Her işletim sisteminde `katip --toggle` komutu çalışır durumda olan uygulamayı anında tetikler:
 
@@ -128,7 +128,7 @@ Her işletim sisteminde `katip --toggle` komutu çalışır durumda olan uygulam
 
 ---
 
-## 🐧 Linux: Kısayol, Yapıştırma ve Pencere Odağı
+## Linux: Kısayol, Yapıştırma ve Pencere Odağı
 
 KDE Plasma **Wayland** oturumunda Qt kayıt göstergesi, odak almama ipuçlarına
 rağmen terminalin veya metin alanının odağını alabilir. Kâtip, Qt göstergesini
@@ -160,7 +160,7 @@ uygulamaya göre yapıştırma tuşunu otomatik seçmez.
 
 ---
 
-## 🗑️ Nasıl Kaldırılır (Uninstall)
+## Nasıl Kaldırılır (Uninstall)
 
 Uygulamayı sistemden ve menülerden tamamen kaldırmak isterseniz:
 
