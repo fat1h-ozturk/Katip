@@ -3,7 +3,9 @@ CLI and Desktop entry point for Katip.
 """
 
 import argparse
+from pathlib import Path
 import sys
+from typing import Optional
 
 from . import __version__
 from .desktop import (
@@ -19,9 +21,36 @@ from .desktop import (
     uninstall_desktop_entry,
 )
 
+_M_ARENA_MAX = -8
+
+
+def _configure_glibc_allocator() -> None:
+    """Cap glibc malloc arenas on Linux before Qt or worker threads allocate heaps."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        mallopt = libc.mallopt
+        mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+        mallopt.restype = ctypes.c_int
+        mallopt(_M_ARENA_MAX, 2)
+    except Exception:
+        pass
+
+
+def _select_window_icon(assets_dir: Path) -> Optional[Path]:
+    """Prefer raster PNG over SVG so Qt does not load libQt6Svg for the window icon."""
+    for filename in ("katip-256.png", "katip.svg"):
+        candidate = assets_dir / filename
+        if candidate.exists():
+            return candidate
+    return None
+
 
 def main():
     if sys.argv[1:] == ["--internal-overlay"]:
+        _configure_glibc_allocator()
         from .ui.overlay_gtk import LayerOverlayApp
         LayerOverlayApp().run()
         return
@@ -203,6 +232,9 @@ def main():
     # Auto-register desktop entry on first GUI run
     ensure_desktop_installed()
 
+    # Cap glibc arenas on Linux before importing Qt or spawning worker threads.
+    _configure_glibc_allocator()
+
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     from .app import KatipApp
@@ -217,13 +249,10 @@ def main():
     q_app.setDesktopFileName(app_id())
     q_app.setQuitOnLastWindowClosed(False)
 
-    # Set application icon
-    icon_svg = get_assets_dir() / "katip.svg"
-    icon_png = get_assets_dir() / "katip-256.png"
-    if icon_svg.exists():
-        q_app.setWindowIcon(QIcon(str(icon_svg)))
-    elif icon_png.exists():
-        q_app.setWindowIcon(QIcon(str(icon_png)))
+    # Set application icon (prefer PNG over SVG to avoid loading QtSvg plugins)
+    icon_path = _select_window_icon(get_assets_dir())
+    if icon_path is not None:
+        q_app.setWindowIcon(QIcon(str(icon_path)))
 
     try:
         app = KatipApp(q_app)

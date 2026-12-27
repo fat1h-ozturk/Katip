@@ -6,7 +6,6 @@ import subprocess
 import sys
 import time
 
-from .http_transport import current_job
 from ..domain.errors import ProviderError
 
 MAX_OUTPUT = 4 * 1024 * 1024
@@ -71,6 +70,7 @@ def run_process(cmd, *, capture_output=True, text=True, encoding="utf-8", timeou
     if os.name == "posix":
         process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
     process.start(str(cmd[0]), [str(part) for part in cmd[1:]])
+    from .http_transport import current_job
     job = current_job()
     started = time.monotonic()
     output, errors = bytearray(), bytearray()

@@ -31,6 +31,12 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
 SECRET_KEYS = ("gemini_api_key", "groq_api_key", "openai_api_key", "anthropic_api_key")
+_SECRET_ENV_VARS = {
+    "gemini_api_key": "GEMINI_API_KEY",
+    "groq_api_key": "GROQ_API_KEY",
+    "openai_api_key": "OPENAI_API_KEY",
+    "anthropic_api_key": "ANTHROPIC_API_KEY",
+}
 VAULT_UNAVAILABLE = "İşletim sistemi anahtar kasası kullanılamıyor; yeni anahtar kaydedilmedi. Kasayı açıp tekrar deneyin."
 VAULT_ENTRY_MISSING = "Anahtar kasasındaki kayıt bulunamadı; ilgili API anahtarını yeniden girin."
 
@@ -137,9 +143,11 @@ def validate_config(values: Dict[str, Any]) -> Dict[str, Any]:
 class ConfigManager:
     """Manages loading, saving, and accessing application configuration."""
 
-    def __init__(self, config_file: Path = None, secret_store=None):
+    def __init__(self, config_file: Path = None, secret_store=None, lazy_secrets: bool = False):
         self.config_file = config_file if config_file is not None else CONFIG_FILE
         self.secret_store = secret_store
+        self._lazy_secrets = bool(lazy_secrets)
+        self._secrets_loaded = False
         self.secret_error = ""
         self._read_only = False
         self._extra = {}
@@ -151,6 +159,11 @@ class ConfigManager:
 
     def load(self) -> None:
         """Loads configuration from JSON file or creates default."""
+        self.secret_error = ""
+        self._read_only = False
+        self._plain = {}
+        self._secrets_loaded = False
+
         if not self.config_file.parent.exists():
             self.config_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -185,6 +198,27 @@ class ConfigManager:
             except Exception as e:
                 print(f"[Config] Error loading config: {e}. Using defaults.")
 
+        has_plaintext_secrets = any(bool(v) for v in self._plain.values())
+        defer_secrets = (
+            self._lazy_secrets
+            and self.secret_store is not None
+            and not self._read_only
+            and bool(self.data["secret_refs"])
+            and not has_plaintext_secrets
+        )
+        if not defer_secrets:
+            self._ensure_secrets_loaded()
+
+    def _apply_env_fallbacks(self) -> None:
+        for key, env_name in _SECRET_ENV_VARS.items():
+            if not self.data.get(key) and os.environ.get(env_name):
+                self.data[key] = os.environ[env_name]
+
+    def _ensure_secrets_loaded(self) -> None:
+        """Resolve vaulted secret references on demand so startup avoids waking OS keyrings."""
+        if self._secrets_loaded:
+            return
+        self._secrets_loaded = True
         if self.secret_store:
             for key, reference in self.data["secret_refs"].items():
                 value, error = self._read_secret(reference)
@@ -192,16 +226,7 @@ class ConfigManager:
                     self.data[key] = value
                 else:
                     self.secret_error = error
-
-        # Check environment fallback for API keys if empty
-        if not self.data.get("gemini_api_key") and os.environ.get("GEMINI_API_KEY"):
-            self.data["gemini_api_key"] = os.environ["GEMINI_API_KEY"]
-        if not self.data.get("groq_api_key") and os.environ.get("GROQ_API_KEY"):
-            self.data["groq_api_key"] = os.environ["GROQ_API_KEY"]
-        if not self.data.get("openai_api_key") and os.environ.get("OPENAI_API_KEY"):
-            self.data["openai_api_key"] = os.environ["OPENAI_API_KEY"]
-        if not self.data.get("anthropic_api_key") and os.environ.get("ANTHROPIC_API_KEY"):
-            self.data["anthropic_api_key"] = os.environ["ANTHROPIC_API_KEY"]
+        self._apply_env_fallbacks()
         self._baseline = {key: self.data[key] for key in SECRET_KEYS}
 
     def _read_secret(self, reference):
@@ -214,10 +239,11 @@ class ConfigManager:
 
     def save(self) -> None:
         """Atomically replace the file; never truncate the last valid settings."""
-        temporary_path = None
-        created_refs = []
         if self._read_only:
             raise RuntimeError("Daha yeni ayar şeması üzerine yazılamaz; önceki dosya korundu.")
+        self._ensure_secrets_loaded()
+        temporary_path = None
+        created_refs = []
         persisted = {**self._extra, **validate_config(self.data)}
         refs = dict(persisted["secret_refs"])
         refreshed = {}
@@ -308,6 +334,8 @@ class ConfigManager:
                     temporary_path.unlink(missing_ok=True)
 
     def get(self, key: str, default: Any = None) -> Any:
+        if key in SECRET_KEYS:
+            self._ensure_secrets_loaded()
         return self.data.get(key, default)
 
     def set(self, key: str, value: Any) -> None:
@@ -315,7 +343,11 @@ class ConfigManager:
 
     def update(self, values: Dict[str, Any]) -> None:
         """Save a settings form once and roll back memory if persistence fails."""
-        updated = {**self.data, **validate_config(values)}
+        if self._read_only:
+            raise RuntimeError("Daha yeni ayar şeması üzerine yazılamaz; önceki dosya korundu.")
+        validated = validate_config(values)
+        self._ensure_secrets_loaded()
+        updated = {**self.data, **validated}
         previous = self.data
         self.data = updated
         try:
@@ -323,6 +355,31 @@ class ConfigManager:
         except Exception:
             self.data = previous
             raise
+
+    def has_configured_api_key(self) -> bool:
+        """Check whether the active provider has a configured key without waking the OS keyring."""
+        provider = self.get("provider", "gemini")
+        refs = self.data.get("secret_refs") or {}
+
+        def _has_key(key: str) -> bool:
+            if (self.data.get(key) or "").strip():
+                return True
+            if not self._secrets_loaded and key in refs:
+                return True
+            env_name = _SECRET_ENV_VARS.get(key)
+            return bool(env_name and os.environ.get(env_name, "").strip())
+
+        if provider == "gemini":
+            return _has_key("gemini_api_key")
+        if provider == "groq":
+            return _has_key("groq_api_key")
+        if provider == "openai":
+            return _has_key("openai_api_key")
+        if provider == "claude":
+            return _has_key("anthropic_api_key")
+        if provider in ("codex", "agy"):
+            return _has_key("groq_api_key") or _has_key("openai_api_key")
+        return False
 
     def get_api_key(self) -> str:
         provider = self.get("provider", "gemini")

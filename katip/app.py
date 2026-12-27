@@ -3,35 +3,40 @@ Main Application Coordinator for Katip.
 Connects Audio, AI Services, Text Injector, System Tray, Floating Pill, and Hotkeys.
 """
 
+from __future__ import annotations
+
+import ctypes
+import gc
 import json
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from PySide6.QtCore import QIODevice, QObject, QSaveFile, Signal, QTimer, Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                               QPushButton, QSystemTrayIcon, QTabWidget, QTextEdit, QVBoxLayout)
 
 from .application.session import JobEvent, SessionController, State
-from .domain.models import CAPABILITIES
+from .domain.models import CAPABILITIES, DictationResult
 from .domain.errors import ProviderError
 from .diagnostics import Diagnostics, diagnostic_logger, install_crash_reporting, record_app_start
-from .infrastructure.http_transport import execution_scope
 from .audio import AudioRecorder
 from .config import ConfigManager, DEFAULT_GEMINI_MODEL
 from .hotkey import HotkeyManager
 from .injector import TextInjector
-from .services.gemini import GeminiService
-from .services.groq import GroqResult, GroqService
-from .services.openai import OpenAIService
-from .services.claude import ClaudeService
-from .services.codex import CodexService
-from .services.antigravity import AntigravityService
 from .sound import SoundPlayer
 from .ui.overlay_controller import LayerOverlayController
 from .ui.pill import FloatingPill
-from .ui.settings import SettingsDialog
-from .ui.styles import MINIMAL_DARK_STYLE
 from .ui.tray import TrayIcon
+
+if TYPE_CHECKING:
+    from .services.antigravity import AntigravityService
+    from .services.claude import ClaudeService
+    from .services.codex import CodexService
+    from .services.gemini import GeminiService
+    from .services.groq import GroqService
+    from .services.openai import OpenAIService
+    from .ui.settings import SettingsDialog
 
 class WorkerSignals(QObject):
     """Thread-safe signals for background transcription, injection, and IPC events."""
@@ -60,7 +65,10 @@ class KatipApp:
         self.q_app = q_app
         from .config import CONFIG_FILE
         from .infrastructure.secrets import SecretStore
-        self.config = config if config is not None else ConfigManager(secret_store=SecretStore(CONFIG_FILE))
+        self.config = config if config is not None else ConfigManager(
+            secret_store=SecretStore(CONFIG_FILE),
+            lazy_secrets=True,
+        )
         self.session = SessionController()
         from . import __version__
         log_directory = self.config.config_file.parent
@@ -69,7 +77,7 @@ class KatipApp:
         self._target = None
         self.pending_audio = b""
         self.last_text = ""
-        self.last_groq_result: Optional[GroqResult] = None
+        self.last_groq_result: Optional[DictationResult] = None
         self.last_error = ""
         self._processing_thread = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="katip-job")
@@ -94,6 +102,8 @@ class KatipApp:
         self.signals.update_check_status.connect(self._on_update_check_status)
         self.signals.notice.connect(self._notify_recovery)
         self.update_toast = None
+        self._update_toast_token = 0
+        self._notified_secret_error = ""
         self._pending_update_click_url: Optional[str] = None
         self._notified_update_version: Optional[str] = None
         self._update_check_in_progress = False
@@ -159,18 +169,41 @@ class KatipApp:
         self._agy_service: Optional[AntigravityService] = None
 
         # Guide user: if API key is not configured yet, open Settings on first run
-        if not self.config.get_api_key():
+        has_api_key = (
+            self.config.has_configured_api_key()
+            if hasattr(self.config, "has_configured_api_key")
+            else bool(self.config.get_api_key())
+        )
+        if not has_api_key:
             QTimer.singleShot(400, self.open_settings)
 
         if self.config.secret_error:
-            QTimer.singleShot(600, lambda: self._notify_recovery(self.config.secret_error))
+            QTimer.singleShot(600, self._notify_secret_error_if_needed)
 
         # Check for updates in background shortly after launch and every 4 hours
         QTimer.singleShot(2500, self._check_for_updates)
+        QTimer.singleShot(4000, self._trim_memory)
         self._update_timer = QTimer()
         self._update_timer.setInterval(4 * 60 * 60 * 1000)
         self._update_timer.timeout.connect(self._check_for_updates)
         self._update_timer.start()
+
+    @staticmethod
+    def _trim_memory(*_args) -> None:
+        """Reclaim Python cycles and return unused glibc heap pages to the OS."""
+        try:
+            gc.collect()
+        except Exception:
+            pass
+        if sys.platform.startswith("linux"):
+            try:
+                libc = ctypes.CDLL("libc.so.6")
+                malloc_trim = libc.malloc_trim
+                malloc_trim.argtypes = [ctypes.c_size_t]
+                malloc_trim.restype = ctypes.c_int
+                malloc_trim(0)
+            except Exception:
+                pass
 
     def _new_recorder(self) -> AudioRecorder:
         return AudioRecorder(
@@ -195,6 +228,7 @@ class KatipApp:
         if self._gemini_service is None or \
            self._gemini_service.api_key != api_key.strip() or \
            self._gemini_service.model != model:
+            from .services.gemini import GeminiService
             self._gemini_service = GeminiService(api_key=api_key, model=model)
         return self._gemini_service
 
@@ -210,6 +244,7 @@ class KatipApp:
            self._groq_service.llm_model != llm_model:
             if self._groq_service is not None:
                 self._groq_service._session.close()
+            from .services.groq import GroqService
             self._groq_service = GroqService(api_key=api_key, stt_model=stt_model, llm_model=llm_model)
         return self._groq_service
 
@@ -223,6 +258,7 @@ class KatipApp:
            self._openai_service.llm_model != llm_model:
             if self._openai_service is not None:
                 self._openai_service._session.close()
+            from .services.openai import OpenAIService
             self._openai_service = OpenAIService(api_key=api_key, stt_model=stt_model, llm_model=llm_model)
         return self._openai_service
 
@@ -255,6 +291,7 @@ class KatipApp:
            self._claude_service.stt_model != stt_model:
             if self._claude_service is not None:
                 self._claude_service._session.close()
+            from .services.claude import ClaudeService
             self._claude_service = ClaudeService(api_key=api_key, llm_model=llm_model,
                                                  stt_provider=stt_provider, stt_api_key=stt_api_key, stt_model=stt_model)
         return self._claude_service
@@ -284,6 +321,7 @@ class KatipApp:
            self._codex_service.stt_provider != stt_provider or \
            self._codex_service.stt_api_key != stt_api_key.strip() or \
            self._codex_service.stt_model != stt_model:
+            from .services.codex import CodexService
             self._codex_service = CodexService(codex_model=codex_model,
                                                stt_provider=stt_provider, stt_api_key=stt_api_key, stt_model=stt_model)
         return self._codex_service
@@ -313,6 +351,7 @@ class KatipApp:
            self._agy_service.stt_provider != stt_provider or \
            self._agy_service.stt_api_key != stt_api_key.strip() or \
            self._agy_service.stt_model != stt_model:
+            from .services.antigravity import AntigravityService
             self._agy_service = AntigravityService(agy_model=agy_model,
                                                stt_provider=stt_provider, stt_api_key=stt_api_key, stt_model=stt_model)
         return self._agy_service
@@ -333,7 +372,12 @@ class KatipApp:
                 "codex": self._get_codex_service, "agy": self._get_agy_service}[provider]()
 
     def start_recording(self) -> None:
-        if self.is_busy_processing or self.recorder.is_recording or self.recorder.is_capturing:
+        if (
+            self.is_busy_processing
+            or self.session.state in (State.RECORDING, State.SHUTTING_DOWN)
+            or self.recorder.is_recording
+            or self.recorder.is_capturing
+        ):
             return
         if self.pending_audio or self.recorder.has_pending_audio:
             self._notify_recovery("Önceki kayıt korunuyor. Son Sonuç menüsünden yeniden işleyin veya kaydedin.")
@@ -357,6 +401,7 @@ class KatipApp:
         self.diagnostics.event("recording_requested", stage="capture",
                                provider=str(job.settings.get("provider", "gemini")))
         job.service = self._service(job.settings.get("provider", "gemini"))
+        self._notify_secret_error_if_needed()
         self._capture_job_id = job.id
         self.recorder.diagnostics = self.diagnostics
         self.recorder.on_error_callback = lambda error, token=job.id: self.signals.capture_error.emit(token, error)
@@ -460,6 +505,7 @@ class KatipApp:
             if provider != "gemini":
                 kwargs.update(language=settings.get("language", "auto"),
                               vocabulary_aliases=dict(settings.get("vocabulary_aliases", {})))
+            from .infrastructure.http_transport import execution_scope
             with execution_scope(job):
                 result = service.transcribe_and_format(audio_bytes, **kwargs)
             job.check()
@@ -500,7 +546,7 @@ class KatipApp:
             # The session state names the stage that was running when the job failed.
             self.diagnostics.event("failed", stage=self.session.state.value,
                                    code=str(event.value).split("]")[0].lstrip("["))
-            if str(event.value).startswith("[NO_SPEECH]"):
+            if str(event.value).startswith("[NO_SPEECH]") and job is not None and job.attempt == 0:
                 self._on_no_speech()
             else:
                 self._on_processing_error(event.value)
@@ -605,6 +651,7 @@ class KatipApp:
         self.last_error = ""
         self.sound.play("success")
         self.pill.show_success(latency=latency)
+        self._trim_memory()
 
     def _on_no_speech(self) -> None:
         """Silently discard empty/ambient-only recordings so the next hotkey starts cleanly."""
@@ -615,6 +662,7 @@ class KatipApp:
         self.last_error = ""
         self.tray.set_recording(False)
         self.pill.hide_pill()
+        self._trim_memory()
 
     def _on_processing_error(self, error_message: str) -> None:
         self._set_recording_active(False)
@@ -624,6 +672,7 @@ class KatipApp:
         self.sound.play("error")
         self.pill.show_error(error_message)
         self._notify_recovery(error_message)
+        self._trim_memory()
 
     def _on_capture_error(self, job_id: str, error_message: str) -> None:
         # Capture callbacks are attached to the session that owns that device.
@@ -648,6 +697,15 @@ class KatipApp:
     def _notify_recovery(self, message: str) -> None:
         self._pending_update_click_url = None
         self.tray.showMessage("Kâtip", message, QSystemTrayIcon.MessageIcon.Warning, 6000)
+
+    def _notify_secret_error_if_needed(self) -> None:
+        error = getattr(self.config, "secret_error", "")
+        if not error:
+            self._notified_secret_error = ""
+            return
+        if error != getattr(self, "_notified_secret_error", ""):
+            self._notified_secret_error = error
+            self._notify_recovery(error)
 
     def _on_update_check_status(self, message: str) -> None:
         self._pending_update_click_url = None
@@ -726,11 +784,25 @@ class KatipApp:
         try:
             from .ui.toast import UpdateNotificationToast
             if self.update_toast is not None:
-                self.update_toast.close()
-            self.update_toast = UpdateNotificationToast(new_version, release_url)
-            self.update_toast.show()
+                try:
+                    self.update_toast.close()
+                except RuntimeError:
+                    pass
+                self.update_toast = None
+            toast = UpdateNotificationToast(new_version, release_url)
+            toast.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            token = getattr(self, "_update_toast_token", 0) + 1
+            self._update_toast_token = token
+            toast.destroyed.connect(lambda _obj=None, t=token: self._on_update_toast_destroyed(t))
+            self.update_toast = toast
+            toast.show()
         except Exception as error:
             print(f"[Update] Toast notification could not be shown: {error}")
+
+    def _on_update_toast_destroyed(self, token: int) -> None:
+        if getattr(self, "_update_toast_token", None) == token:
+            self.update_toast = None
+        self._trim_memory()
 
     def retry_last_audio(self, filtered=True) -> None:
         if self.is_busy_processing or self.recorder.is_recording or self.q_app.activeModalWidget() is not None:
@@ -761,10 +833,21 @@ class KatipApp:
             return
         if self.q_app.activeModalWidget() is not None:
             return
-        self._build_result_dialog().exec()
+        dialog = self._build_result_dialog()
+        if hasattr(dialog, "destroyed"):
+            dialog.destroyed.connect(self._trim_memory)
+        try:
+            dialog.exec()
+        finally:
+            if hasattr(dialog, "deleteLater"):
+                try:
+                    dialog.deleteLater()
+                except RuntimeError:
+                    pass
 
     def _build_result_dialog(self) -> QDialog:
         """Build the existing recovery window without starting a nested event loop."""
+        from .ui.styles import MINIMAL_DARK_STYLE
         dialog = QDialog()
         dialog.setWindowTitle("Kâtip — Son Sonuç")
         dialog.resize(700, 480)
@@ -849,6 +932,7 @@ class KatipApp:
             button.clicked.connect(lambda checked=False, fn=action: (dialog.accept(), fn()))
             buttons.addWidget(button)
         layout.addLayout(buttons)
+        dialog.finished.connect(self._trim_memory)
         return dialog
 
     def reformat_last_text(self, use_current_settings: bool = False) -> None:
@@ -887,6 +971,7 @@ class KatipApp:
         job = job or self.session.job
         service.diagnostics = self.diagnostics
         try:
+            from .infrastructure.http_transport import execution_scope
             with execution_scope(job):
                 candidate = service.format_transcript(original.raw_transcript, mode=mode,
                     custom_vocabulary=vocabulary, language=original.language,
@@ -900,7 +985,7 @@ class KatipApp:
         except Exception as error:
             self._emit(job, "error", self._safe_error(error))
 
-    def _on_reformat_done(self, original: GroqResult, candidate: GroqResult) -> None:
+    def _on_reformat_done(self, original: DictationResult, candidate: DictationResult) -> None:
         # ASVS 15.4.1: commit a complete candidate only on the GUI thread, for the same record.
         if self.last_groq_result is not original:
             return
@@ -983,17 +1068,34 @@ class KatipApp:
             self._notify_recovery("Ayarları açmadan önce kayıt ve işleme tamamlanmalıdır.")
             return
         if not self.settings_dialog:
+            from .ui.settings import SettingsDialog
             self.settings_dialog = SettingsDialog(self.config, can_edit=self._can_edit_settings)
             self.settings_dialog.config_updated.connect(self._on_config_updated)
+            self.settings_dialog.finished.connect(self._on_settings_finished)
+            if hasattr(self.settings_dialog, "destroyed"):
+                self.settings_dialog.destroyed.connect(self._trim_memory)
         elif not self.settings_dialog.isVisible():
             self.settings_dialog._load_values()
+        self._notify_secret_error_if_needed()
         self.settings_dialog.show()
         self.settings_dialog.raise_()
         self.settings_dialog.activateWindow()
 
+    def _on_settings_finished(self, *_args) -> None:
+        """Destroy the closed Settings dialog so Wayland SHM buffers and widget memory are reclaimed."""
+        dialog = self.settings_dialog
+        self.settings_dialog = None
+        if dialog is not None and hasattr(dialog, "deleteLater"):
+            try:
+                dialog.deleteLater()
+            except RuntimeError:
+                pass
+        self._trim_memory()
+
     def _on_config_updated(self) -> None:
         if not self._can_edit_settings():
             return
+        self._notify_secret_error_if_needed()
         self.sound.enabled = self.config.get("sound_effects", True)
         self.injector.restore_clipboard = self.config.get("restore_clipboard", False)
         
@@ -1068,7 +1170,11 @@ class KatipApp:
         if getattr(self, "_update_timer", None) is not None:
             self._update_timer.stop()
         if getattr(self, "update_toast", None) is not None:
-            self.update_toast.close()
+            try:
+                self.update_toast.close()
+            except RuntimeError:
+                pass
+            self.update_toast = None
         self.hotkey_mgr.stop()
         if hasattr(self.pill, "close"):
             self.pill.close()

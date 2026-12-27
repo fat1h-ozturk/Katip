@@ -127,9 +127,9 @@ jobs:
           RELEASE_ASSET: ${{ matrix.asset }}
         run: |
           python -m PyInstaller katip.spec --clean --noconfirm
-          dist/Katip --version
+          dist/Katip/Katip --version
           mkdir -p rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          cp -r dist assets katip.desktop rpmbuild/SOURCES/
+          cp -a dist assets katip.desktop rpmbuild/SOURCES/
           VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           rpmbuild -bb packaging/rpm/katip.spec \
             --define "_topdir $(pwd)/rpmbuild" \
@@ -144,11 +144,11 @@ jobs:
           RELEASE_ASSET: ${{ matrix.asset }}
         run: |
           python -m PyInstaller katip.spec --clean --noconfirm
-          dist/Katip --version
+          dist/Katip/Katip --version
           VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           
           mkdir -p archbuild
-          cp -r dist assets katip.desktop packaging/arch/PKGBUILD archbuild/
+          cp -a dist assets katip.desktop packaging/arch/PKGBUILD archbuild/
           sed -i "s/^pkgver=.*/pkgver=$VERSION/" archbuild/PKGBUILD
           
           docker run --rm -v $(pwd)/archbuild:/build archlinux:base-devel bash -c "

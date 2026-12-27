@@ -141,7 +141,7 @@ def _generate_desktop_entry_content() -> str:
     path_line = ""
     if not getattr(sys, "frozen", False):
         path_line = f"Path={project_root}\n"
-    elif not str(launcher).startswith(("/usr/bin", "/usr/local/bin")):
+    elif not str(launcher).startswith(("/usr/bin", "/usr/local/bin", "/usr/lib/katip")):
         path_line = f"Path={launcher.parent}\n"
 
     return f"""[Desktop Entry]
@@ -651,7 +651,7 @@ def ensure_desktop_installed() -> None:
 
         # 2. If binary is installed system-wide (e.g. via RPM), do not shadow it with a user-local entry
         launcher = get_launcher_path()
-        if str(launcher).startswith(("/usr/bin", "/usr/local/bin")):
+        if str(launcher).startswith(("/usr/bin", "/usr/local/bin", "/usr/lib/katip")):
             return
 
     # ASVS 5.3.2: do not persist a launcher path derived from a temporary DMG mount.

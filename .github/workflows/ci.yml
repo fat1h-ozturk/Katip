@@ -78,7 +78,7 @@ jobs:
         run: uv run --no-sync pyinstaller katip.spec --clean --noconfirm
       - name: Packaged CLI smoke test
         if: matrix.python == '3.11' && runner.os == 'Linux'
-        run: dist/Katip --version
+        run: dist/Katip/Katip --version
       - name: Packaged CLI smoke test (macOS)
         if: matrix.python == '3.11' && runner.os == 'macOS'
         run: dist/Katip.app/Contents/MacOS/Katip --version

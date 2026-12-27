@@ -138,3 +138,25 @@ def test_open_failure_notifies_without_stuck_recording_state():
         assert len(errors) == 1
         assert recorder.stop_recording() == b""
         recorder.terminate()
+
+
+def test_audio_import_and_recorder_init_are_lazy():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "from katip.audio import AudioRecorder; "
+        "r = AudioRecorder(); "
+        "assert AudioRecorder.FORMAT == 8; "
+        "assert 'pyaudio' not in sys.modules, 'pyaudio imported eagerly'; "
+        "assert 'webrtcvad' not in sys.modules, 'webrtcvad imported eagerly'; "
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

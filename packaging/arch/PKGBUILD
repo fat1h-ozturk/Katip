@@ -8,7 +8,11 @@ license=('MIT')
 options=('!strip' '!debug')
 
 package() {
-    install -Dm755 "${startdir}/dist/Katip" "${pkgdir}/usr/bin/katip"
+    install -dm755 "${pkgdir}/usr/lib/katip"
+    cp -a "${startdir}/dist/Katip/." "${pkgdir}/usr/lib/katip/"
+    chmod 755 "${pkgdir}/usr/lib/katip/Katip"
+    install -dm755 "${pkgdir}/usr/bin"
+    ln -sfn /usr/lib/katip/Katip "${pkgdir}/usr/bin/katip"
     install -Dm644 "${startdir}/katip.desktop" "${pkgdir}/usr/share/applications/katip.desktop"
     install -Dm644 "${startdir}/assets/katip.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/katip.svg"
     install -Dm644 "${startdir}/assets/katip-256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/katip.png"

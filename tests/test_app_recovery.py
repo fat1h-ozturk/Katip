@@ -428,3 +428,226 @@ def test_defect_in_gui_commit_returns_to_a_recoverable_state(tmp_path):
     failure = app.diagnostics.snapshot()[-1]
     assert failure['event'] == 'unhandled_exception' and failure['exception_type'] == 'KeyError'
     assert 'PRIVATE' not in str(app.diagnostics.snapshot())
+
+
+def test_no_speech_on_fresh_capture_silently_discards_audio(tmp_path):
+    from katip.domain.errors import ProviderError
+    app, service = make_app(tmp_path)
+    assert app.session.job.attempt == 0
+    service.transcribe_and_format.side_effect = ProviderError('NO_SPEECH', 'stt', 'Konuşma algılanmadı.')
+    app._process_audio_worker(app.pending_audio)
+    drain(app)
+    assert app.session.state == State.ERROR
+    assert app.pending_audio == b''
+    assert app.last_error == ''
+    app.recorder.discard_audio.assert_called_once()
+    app.pill.hide_pill.assert_called_once()
+    app.pill.show_error.assert_not_called()
+    app.tray.showMessage.assert_not_called()
+    app.sound.play.assert_not_called()
+
+
+def test_no_speech_on_manual_retry_preserves_retained_audio(tmp_path):
+    from katip.domain.errors import ProviderError
+    app, service = make_app(tmp_path)
+    app.session.state = State.ERROR
+    app.pending_audio = b''
+    app.recorder.has_pending_audio = True
+    app.recorder.retry_audio.return_value = b''
+    app.retry_last_audio(filtered=True)
+    drain(app)
+    assert app.session.job.attempt == 1
+    assert app.session.state == State.ERROR
+    assert app.last_error.startswith('[NO_SPEECH]')
+    app.recorder.discard_audio.assert_not_called()
+    app.pill.show_error.assert_called_once()
+    app.tray.showMessage.assert_called_once()
+
+    # Even when retry passes VAD and STT returns NO_SPEECH, retained audio must remain intact.
+    app.recorder.retry_audio.return_value = b'retained-frames'
+    service.transcribe_and_format.side_effect = ProviderError('NO_SPEECH', 'stt', 'Konuşma algılanmadı.')
+    app.retry_last_audio(filtered=True)
+    drain(app)
+    assert app.session.job.attempt == 2
+    assert app.session.state == State.ERROR
+    assert app.pending_audio == b'retained-frames'
+    app.recorder.discard_audio.assert_not_called()
+
+
+def test_start_recording_guards_against_session_already_recording(tmp_path):
+    app, _ = make_app(tmp_path)
+    app.session.state = State.RECORDING
+    app.pending_audio = b''
+    app.recorder.is_recording = False
+    app.recorder.is_capturing = False
+    app.recorder.has_pending_audio = False
+    app.start_recording()
+    assert app.session.state == State.RECORDING
+    app.recorder.start_recording.assert_not_called()
+
+
+def test_trim_memory_safety_across_platforms_and_libc_failures(monkeypatch):
+    import sys
+    import katip.app as app_module
+
+    collect = Mock()
+    monkeypatch.setattr(app_module.gc, 'collect', collect)
+
+    # Linux with working glibc malloc_trim
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    fake_libc = SimpleNamespace(malloc_trim=Mock(return_value=1))
+    cdll = Mock(return_value=fake_libc)
+    monkeypatch.setattr(app_module.ctypes, 'CDLL', cdll)
+    KatipApp._trim_memory()
+    collect.assert_called_once()
+    cdll.assert_called_once_with('libc.so.6')
+    fake_libc.malloc_trim.assert_called_once_with(0)
+
+    # Linux where libc.so.6 cannot be loaded (e.g. musl) and called with Qt finished(int) arg
+    collect.reset_mock()
+    monkeypatch.setattr(app_module.ctypes, 'CDLL', Mock(side_effect=OSError('missing libc')))
+    KatipApp._trim_memory(0)
+    collect.assert_called_once()
+
+    # Non-Linux skips libc lookup entirely
+    collect.reset_mock()
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setattr(app_module.ctypes, 'CDLL', Mock(side_effect=AssertionError('must not call CDLL')))
+    KatipApp._trim_memory()
+    collect.assert_called_once()
+
+
+def test_settings_dialog_finished_triggers_trim_memory(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QDialog
+    from PySide6.QtCore import QEvent, Signal
+    import katip.app as app_module
+    qapp = QApplication.instance() or QApplication([])
+    app, _ = make_app(tmp_path)
+    app.session.state = State.IDLE
+    app.pending_audio = b''
+
+    deleted = []
+
+    class _FakeSettingsDialog(QDialog):
+        config_updated = Signal()
+
+        def __init__(self, config, can_edit=None):
+            super().__init__()
+            self.config = config
+            self.can_edit = can_edit
+
+        def _load_values(self):
+            pass
+
+        def deleteLater(self):
+            deleted.append(self)
+            super().deleteLater()
+
+    collect = Mock(return_value=0)
+    monkeypatch.setattr('katip.ui.settings.SettingsDialog', _FakeSettingsDialog)
+    monkeypatch.setattr(app_module.gc, 'collect', collect)
+    app.open_settings()
+    first_dialog = app.settings_dialog
+    assert first_dialog is not None
+    first_dialog.reject()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+    assert app.settings_dialog is None
+    assert deleted == [first_dialog]
+    assert collect.call_count >= 1
+
+    # Reopening creates a fresh dialog instance cleanly.
+    app.open_settings()
+    second_dialog = app.settings_dialog
+    assert second_dialog is not None and second_dialog is not first_dialog
+    second_dialog.reject()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+    assert app.settings_dialog is None
+
+
+def test_settings_finished_handles_mock_dialog_safely(tmp_path, monkeypatch):
+    import katip.app as app_module
+    app, _ = make_app(tmp_path)
+    mock_dialog = Mock()
+    app.settings_dialog = mock_dialog
+    collect = Mock(return_value=0)
+    monkeypatch.setattr(app_module.gc, 'collect', collect)
+
+    app._on_settings_finished(0)
+    assert app.settings_dialog is None
+    mock_dialog.deleteLater.assert_called_once()
+    collect.assert_called_once()
+
+
+def test_processing_error_and_result_dialog_finished_trim_memory(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    import katip.app as app_module
+    qapp = QApplication.instance() or QApplication([])
+    app, _ = make_app(tmp_path)
+
+    collect = Mock(return_value=0)
+    monkeypatch.setattr(app_module.gc, 'collect', collect)
+    app._on_processing_error('boom')
+    collect.assert_called_once()
+
+    collect.reset_mock()
+    dialog = app._build_result_dialog()
+    dialog.reject()
+    qapp.processEvents()
+    collect.assert_called_once()
+    dialog.deleteLater()
+    qapp.processEvents()
+
+
+def test_update_toast_clears_reference_and_trims_on_close(tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import QApplication
+    import katip.app as app_module
+    qapp = QApplication.instance() or QApplication([])
+    app, _ = make_app(tmp_path)
+    app.update_toast = None
+    app._update_toast_token = 0
+
+    collect = Mock(return_value=0)
+    monkeypatch.setattr(app_module.gc, 'collect', collect)
+    app._on_update_available('v9.9.9', 'https://example.com/release')
+    assert app.update_toast is not None
+    assert app.update_toast.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    app.update_toast.close()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
+    assert app.update_toast is None
+    assert collect.call_count >= 1
+
+
+def test_lazy_secret_error_is_notified_on_first_service_access(tmp_path):
+    import json
+    from katip.config import ConfigManager
+
+    class LockedStore:
+        def get(self, ref):
+            raise RuntimeError('vault locked')
+
+    cfg_path = tmp_path / 'lazy_config.json'
+    cfg_path.write_text(
+        json.dumps({
+            'schema_version': 1,
+            'provider': 'groq',
+            'groq_api_key': '',
+            'secret_refs': {'groq_api_key': 'a' * 32},
+        }),
+        encoding='utf-8',
+    )
+    app, _ = make_app(tmp_path)
+    app.config = ConfigManager(cfg_path, secret_store=LockedStore(), lazy_secrets=True)
+    app.session.state = State.IDLE
+    app.pending_audio = b''
+    app._groq_service = None
+    assert app.config.secret_error == ''
+    assert app.config.has_configured_api_key() is True
+
+    app.start_recording()
+    assert app.config.secret_error
+    app.tray.showMessage.assert_called_once()
+    assert app.config.secret_error in app.tray.showMessage.call_args.args[1]

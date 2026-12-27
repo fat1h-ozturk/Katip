@@ -223,3 +223,98 @@ def test_mic_test_waits_for_device_scan(tmp_path, monkeypatch):
         assert not dialog._device_scan_thread.is_alive()
         dialog.close()
         delete(dialog)
+
+
+def test_lazy_secrets_avoids_keyring_at_startup_and_resolves_on_first_use(tmp_path):
+    class CountingStore(FakeStore):
+        def __init__(self, locked=False):
+            super().__init__(locked=locked)
+            self.get_calls = 0
+
+        def get(self, ref):
+            self.get_calls += 1
+            return super().get(ref)
+
+    path = tmp_path / "config.json"
+    _write(path, {
+        "schema_version": 1,
+        "provider": "groq",
+        "groq_api_key": "",
+        "secret_refs": {"groq_api_key": REF},
+    })
+    store = CountingStore()
+    store.values[REF] = "stored-groq"
+
+    config = ConfigManager(path, secret_store=store, lazy_secrets=True)
+    assert store.get_calls == 0
+    assert config.get("provider") == "groq"
+    assert config.has_configured_api_key() is True
+    assert store.get_calls == 0
+
+    # Active provider without a ref reports False without waking keyring.
+    config.data["provider"] = "openai"
+    assert config.has_configured_api_key() is False
+    assert store.get_calls == 0
+
+    config.data["provider"] = "groq"
+    assert config.get("groq_api_key") == "stored-groq"
+    assert store.get_calls == 1
+    assert config.get_api_key() == "stored-groq"
+    assert store.get_calls == 1
+
+
+def test_lazy_secrets_locked_vault_and_update_preserve_recovery_contract(tmp_path):
+    path = tmp_path / "config.json"
+    _write(path, {
+        "schema_version": 1,
+        "provider": "groq",
+        "groq_api_key": "",
+        "secret_refs": {"groq_api_key": REF},
+    })
+    store = FakeStore(locked=True)
+    store.values[REF] = "stored"
+
+    config = ConfigManager(path, secret_store=store, lazy_secrets=True)
+    assert config.has_configured_api_key() is True
+    assert config.secret_error == ""
+
+    assert config.get("groq_api_key") == ""
+    assert config.secret_error
+    assert config.has_configured_api_key() is False
+
+    # Echoing the unresolved empty key preserves the vault reference.
+    config.update({"mode": "email", "groq_api_key": ""})
+    assert _read(path)["secret_refs"] == {"groq_api_key": REF}
+
+    store.locked = False
+    config.update({"mode": "chat", "groq_api_key": ""})
+    assert config.secret_error == ""
+    assert config.get("groq_api_key") == "stored"
+    assert config.has_configured_api_key() is True
+
+
+def test_lazy_secrets_clearing_key_before_read_removes_secret_ref(tmp_path):
+    path = tmp_path / "config.json"
+    _write(path, {
+        "schema_version": 1,
+        "provider": "groq",
+        "groq_api_key": "",
+        "secret_refs": {"groq_api_key": REF},
+    })
+    store = FakeStore()
+    store.values[REF] = "stored"
+
+    config = ConfigManager(path, secret_store=store, lazy_secrets=True)
+    config.set("groq_api_key", "")
+    assert _read(path)["secret_refs"] == {}
+    assert config.get("groq_api_key") == ""
+
+
+def test_lazy_secrets_reports_newer_schema_error_immediately(tmp_path):
+    path = tmp_path / "config.json"
+    _write(path, {"schema_version": 99, "provider": "groq", "secret_refs": {"groq_api_key": REF}})
+    store = FakeStore()
+    store.values[REF] = "stored"
+
+    config = ConfigManager(path, secret_store=store, lazy_secrets=True)
+    assert config.secret_error and "yeni bir sürüme ait" in config.secret_error

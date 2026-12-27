@@ -4,6 +4,8 @@ Captures 16kHz 16-bit mono PCM audio in memory and reports real-time audio volum
 Includes WebRTC VAD (Voice Activity Detection) silence trimming and peak audio normalization.
 """
 
+from __future__ import annotations
+
 from array import array
 import contextlib
 import ctypes
@@ -12,16 +14,31 @@ import math
 import sys
 import threading
 import wave
+from typing import TYPE_CHECKING, Callable, Optional
 from .diagnostics import Diagnostics
 from .domain.errors import CaptureError
-from typing import Callable, Optional
-import pyaudio
 
-try:
-    import webrtcvad
-    _HAS_WEBRTC_VAD = True
-except ImportError:
-    _HAS_WEBRTC_VAD = False
+if TYPE_CHECKING:
+    import pyaudio
+
+_UNSET = object()
+_PA_INT16 = 8  # PortAudio paInt16 constant; avoids importing pyaudio at startup.
+
+
+def _get_pyaudio():
+    """Lazily import pyaudio on first audio device access."""
+    module = globals().get("pyaudio")
+    if module is None:
+        import pyaudio as _pyaudio
+        globals()["pyaudio"] = _pyaudio
+        module = _pyaudio
+    return module
+
+
+def __getattr__(name: str):
+    if name == "pyaudio":
+        return _get_pyaudio()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ASVS 15.4.1: ALSA owns one process-global error callback.
@@ -60,7 +77,7 @@ def get_input_devices() -> list:
     try:
         with no_alsa_err():
             with _PORTAUDIO_LOCK:
-                pa = pyaudio.PyAudio()
+                pa = _get_pyaudio().PyAudio()
             default_index = -1
             try:
                 def_info = pa.get_default_input_device_info()
@@ -95,7 +112,7 @@ class AudioRecorder:
     SAMPLE_RATE = 16000
     CHANNELS = 1
     CHUNK_SIZE = 1024
-    FORMAT = pyaudio.paInt16
+    FORMAT = _PA_INT16
     MAX_SECONDS = 600
     MAX_BYTES = 64 * 1024 * 1024
     PROGRESS_SECONDS = 5
@@ -125,15 +142,25 @@ class AudioRecorder:
         self._terminated = False
         self._pyaudio: Optional[pyaudio.PyAudio] = None
         self._stream: Optional[pyaudio.Stream] = None
-        self._vad = webrtcvad.Vad(self.vad_mode) if _HAS_WEBRTC_VAD else None
+        self._vad: object = _UNSET
         # The capture worker initializes PortAudio; GUI construction never probes a device.
+
+    def _get_vad(self):
+        """Lazily import and construct WebRTC VAD on first DSP pass."""
+        if self._vad is _UNSET:
+            try:
+                import webrtcvad
+                self._vad = webrtcvad.Vad(self.vad_mode)
+            except ImportError:
+                self._vad = None
+        return self._vad
 
     def _ensure_pyaudio(self) -> Optional[pyaudio.PyAudio]:
         """Ensures PyAudio instance is warm and ready without device re-probing."""
         if self._pyaudio is None:
             try:
                 with no_alsa_err(), _PORTAUDIO_LOCK:
-                    self._pyaudio = pyaudio.PyAudio()
+                    self._pyaudio = _get_pyaudio().PyAudio()
             except Exception:
                 self.diagnostics.event("failed", stage="capture", code="CAPTURE_INITIALIZATION")
         return self._pyaudio
@@ -413,7 +440,8 @@ class AudioRecorder:
         return values
 
     def _process_dsp(self, raw_pcm: bytes, padding_ms: int = 300) -> bytes:
-        if not raw_pcm or not self._vad:
+        vad = self._get_vad()
+        if not raw_pcm or not vad:
             return self._normalize_pcm(raw_pcm)
         frame_size = self.SAMPLE_RATE * 30 // 1000 * 2
         # Pad only for the detector; retain the original final partial frame.
@@ -422,7 +450,7 @@ class AudioRecorder:
         for i in range(frame_count):
             frame = raw_pcm[i * frame_size:(i + 1) * frame_size]
             try:
-                is_speech = self._vad.is_speech(frame.ljust(frame_size, b"\0"), self.SAMPLE_RATE)
+                is_speech = vad.is_speech(frame.ljust(frame_size, b"\0"), self.SAMPLE_RATE)
             except Exception:
                 is_speech = True
             if is_speech and self._compute_rms(frame) < 0.004:

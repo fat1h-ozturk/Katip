@@ -1,3 +1,11 @@
+# Keep PyInstaller's appended CArchive intact and avoid debuginfo/rpath failures on bundled wheels.
+%global debug_package %{nil}
+%global __strip /bin/true
+%global __brp_strip %{nil}
+%global __brp_strip_comment_note %{nil}
+%global __brp_strip_lto %{nil}
+%global __brp_check_rpaths %{nil}
+
 Name:           katip
 Version:        %{_version}
 Release:        1%{?dist}
@@ -13,17 +21,21 @@ Self-contained desktop application with system tray, global shortcut capture, an
 
 %install
 mkdir -p %{buildroot}%{_bindir}
+mkdir -p %{buildroot}/usr/lib/katip
 mkdir -p %{buildroot}%{_datadir}/applications
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/256x256/apps
 
-install -m 755 %{_sourcedir}/dist/Katip %{buildroot}%{_bindir}/katip
+cp -a %{_sourcedir}/dist/Katip/. %{buildroot}/usr/lib/katip/
+chmod 755 %{buildroot}/usr/lib/katip/Katip
+ln -sfn /usr/lib/katip/Katip %{buildroot}%{_bindir}/katip
 install -m 644 %{_sourcedir}/katip.desktop %{buildroot}%{_datadir}/applications/katip.desktop
 install -m 644 %{_sourcedir}/assets/katip.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/katip.svg
 install -m 644 %{_sourcedir}/assets/katip-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/katip.png
 
 %files
 %{_bindir}/katip
+/usr/lib/katip
 %{_datadir}/applications/katip.desktop
 %{_datadir}/icons/hicolor/scalable/apps/katip.svg
 %{_datadir}/icons/hicolor/256x256/apps/katip.png
