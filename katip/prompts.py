@@ -46,10 +46,19 @@ Kullanıcının konuşmasındaki kilit noktaları, aksiyon maddelerini ve öneml
 }
 
 
-def build_system_prompt(mode: str = "dictation", custom_vocabulary: List[str] = None) -> str:
-    """Builds the complete prompt including mode and custom vocabulary."""
+def build_system_prompt(
+    mode: str = "dictation",
+    custom_vocabulary: List[str] = None,
+    language: str = "auto",
+    vocabulary_aliases=None,
+) -> str:
+    """Builds the complete prompt including mode, language hint, vocabulary, and aliases."""
     mode_text = MODE_PROMPTS.get(mode, MODE_PROMPTS["dictation"])
     prompt = f"{BASE_SYSTEM_INSTRUCTION}\n{mode_text}"
+
+    lang = (language or "").strip().lower()
+    if lang and lang != "auto":
+        prompt += f"\n[DİL İPUCU]\nKonuşma dili ağırlıklı olarak '{lang}'; bu dilin yazım ve noktalama kurallarına uy.\n"
 
     if custom_vocabulary:
         vocab_list = ", ".join(custom_vocabulary)
@@ -58,6 +67,14 @@ def build_system_prompt(mode: str = "dictation", custom_vocabulary: List[str] = 
             f"Kullanıcı şu özel isimleri, markaları veya teknik terimleri kullanıyor olabilir; "
             f"benzer sesleri bu terimlerle eşleştir: {vocab_list}\n"
         )
+
+    if vocabulary_aliases:
+        pairs = ", ".join(f"{k} -> {v}" for k, v in dict(vocabulary_aliases).items() if k and v)
+        if pairs:
+            prompt += (
+                f"\n[TELAFFUZ VE YAZIM İPUÇLARI]\n"
+                f"Aşağıdaki telaffuzları sağdaki doğru yazılımla düzelt: {pairs}\n"
+            )
 
     return prompt
 

@@ -434,6 +434,24 @@ class KatipApp:
         self.tray.set_recording(False)
         self._spawn(self._drain_worker, self.session.job)
 
+    def abort_recording(self, source="escape") -> None:
+        """Immediately cancel active recording, discard audio, and skip STT/pasting."""
+        if not self.recorder.is_recording:
+            return
+        self._set_recording_active(False)
+        self.session.transition(State.DRAINING)
+        self.diagnostics.event("recording_cancelled", stage="capture", source=source)
+        self.pill.hide_pill()
+        self.tray.set_recording(False)
+        self._spawn(self._abort_worker, self.session.job)
+
+    def _abort_worker(self, job):
+        try:
+            self.recorder.abort_recording()
+        except Exception:
+            pass
+        self._emit(job, "aborted")
+
     def _drain_worker(self, job):
         try:
             self._emit(job, "phase", State.PREPROCESSING)
@@ -483,6 +501,8 @@ class KatipApp:
             self.start_recording()
         elif kind == "stop":
             self.stop_recording_and_process(source)
+        elif kind == "cancel":
+            self.abort_recording(source)
 
     def toggle_recording(self, source="hotkey") -> None:
         if self.is_busy_processing:
@@ -500,11 +520,12 @@ class KatipApp:
             job.check()
             service = service or self._service(provider)
             service.diagnostics = self.diagnostics
-            kwargs = {"mode": settings.get("mode", "dictation"),
-                      "custom_vocabulary": list(settings.get("custom_vocabulary", []))}
-            if provider != "gemini":
-                kwargs.update(language=settings.get("language", "auto"),
-                              vocabulary_aliases=dict(settings.get("vocabulary_aliases", {})))
+            kwargs = {
+                "mode": settings.get("mode", "dictation"),
+                "custom_vocabulary": list(settings.get("custom_vocabulary", [])),
+                "language": settings.get("language", "auto"),
+                "vocabulary_aliases": dict(settings.get("vocabulary_aliases", {})),
+            }
             from .infrastructure.http_transport import execution_scope
             with execution_scope(job):
                 result = service.transcribe_and_format(audio_bytes, **kwargs)
@@ -554,6 +575,13 @@ class KatipApp:
             self.last_groq_result = event.value
             self.last_text = event.value.text
             self.session.transition(State.FORMATTING)
+        elif event.kind == "aborted":
+            self.session.transition(State.ERROR)
+            self.pending_audio = b""
+            self.last_error = ""
+            self.pill.hide_pill()
+            self.tray.set_recording(False)
+            self._trim_memory()
         elif event.kind == "captured":
             audio, error = event.value
             self.pending_audio = audio

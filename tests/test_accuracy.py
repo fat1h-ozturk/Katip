@@ -158,3 +158,41 @@ def test_audio_normalize_pcm():
     norm_samples = struct.unpack(f"<{len(samples)}h", norm)
     # Gain should scale to target_peak (max 12x)
     assert norm_samples[2] == 24000
+
+
+def test_audio_high_pass_removes_sub_80hz_rumble_and_preserves_speech():
+    recorder = AudioRecorder()
+    # 20Hz rumble should be heavily attenuated; 400Hz speech tone should stay strong
+    rumble = b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 20 * i / 16000))) for i in range(4800))
+    speech = b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 400 * i / 16000))) for i in range(4800))
+    hp_rumble = recorder._high_pass_pcm(rumble)
+    hp_speech = recorder._high_pass_pcm(speech)
+    assert recorder._compute_rms(hp_rumble) < recorder._compute_rms(rumble) * 0.45
+    assert recorder._compute_rms(hp_speech) > recorder._compute_rms(speech) * 0.85
+
+
+def test_audio_rms_normalization_with_soft_limiter_handles_plosives():
+    recorder = AudioRecorder()
+    # Quiet speech (amplitude ~1000) with a single loud plosive spike (28000)
+    samples = [1000 if i % 2 == 0 else -1000 for i in range(1600)]
+    samples[500] = 28000
+    raw = struct.pack(f"<{len(samples)}h", *samples)
+    rms = recorder._compute_rms(raw)
+    norm = recorder._normalize_speech_rms(raw, rms, target_rms=0.15)
+    out = struct.unpack(f"<{len(samples)}h", norm)
+    # Speech should be lifted noticeably despite the single spike, and spike stays safely bounded
+    assert abs(out[0]) > 3500
+    assert -32768 <= out[500] <= 32767
+
+
+def test_audio_process_dsp_preserves_mid_utterance_pause():
+    recorder = AudioRecorder()
+    tone = b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * 350 * i / 16000))) for i in range(4800))
+    # Subtle room tone during a 1-second mid-sentence pause (must not be wiped to digital zero)
+    mid_pause = b"".join(struct.pack("<h", 80 if i % 2 == 0 else -80) for i in range(16000))
+    raw_pcm = tone + mid_pause + tone
+    recorder._vad = MagicMock()
+    recorder._vad.is_speech.side_effect = lambda frame, rate: recorder._compute_rms(frame) > 0.05
+    processed = recorder._process_dsp(raw_pcm)
+    mid_slice = processed[len(tone) + 2000 : len(tone) + len(mid_pause) - 2000]
+    assert any(mid_slice)

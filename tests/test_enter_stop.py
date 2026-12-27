@@ -393,6 +393,7 @@ def test_katip_app_arms_enter_watcher_only_while_recording(tmp_path, monkeypatch
 
     config = ConfigManager(tmp_path / "config.json")
     config.set("provider", "groq")
+    config.set("sound_effects", False)
     app = KatipApp(qapp, config=config)
 
     try:
@@ -484,3 +485,117 @@ def test_kde_transient_enter_grab_swallows_and_unregisters(monkeypatch):
     assert "setInactive" in members
     assert "unregister" in members
     assert not fake_bus.connected
+
+
+def test_kde_transient_escape_cancels_and_unregisters_both(monkeypatch):
+    import asyncio
+    from dbus_next import Message, MessageType
+
+    class FakeKdeBus:
+        def __init__(self):
+            self.connected = True
+            self.calls = []
+            self.handler = None
+
+        def add_message_handler(self, handler):
+            self.handler = handler
+
+        async def connect(self):
+            return self
+
+        def disconnect(self):
+            self.connected = False
+
+        async def call(self, message):
+            self.calls.append((message.member, list(message.body)))
+            if message.member == "setShortcut" and message.body[0][1] == "cancel_escape":
+                def emit_esc():
+                    self.handler(Message(
+                        message_type=MessageType.SIGNAL,
+                        path="/component/katip_recording",
+                        interface="org.kde.kglobalaccel.Component",
+                        member="globalShortcutPressed",
+                        signature="ssx",
+                        body=["katip-recording", "cancel_escape", 67890],
+                    ))
+                asyncio.get_running_loop().call_later(0.01, emit_esc)
+                return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[[0x01000000]])
+            if message.member == "setShortcut":
+                return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[[0x01000004, 0x01000005]])
+            return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[True])
+
+    fake_bus = FakeKdeBus()
+    monkeypatch.setattr("dbus_next.aio.MessageBus", lambda: fake_bus)
+
+    fired = []
+    watcher = EnterKeyWatcher(
+        lambda: fired.append("enter"),
+        on_cancel=lambda: fired.append("cancel"),
+    )
+    stop_event = threading.Event()
+    watcher._stop_event = stop_event
+    watcher._active = True
+
+    assert _ORIGINAL_KDE_ENTER_GRAB(watcher, stop_event) is True
+    assert fired == ["cancel"]
+    unreg = [body[1] for m, body in fake_bus.calls if m == "unregister"]
+    assert set(unreg) == {"stop_enter", "cancel_escape"}
+
+
+def test_app_abort_recording_discards_audio_without_stt_or_paste(monkeypatch, tmp_path):
+    qapp = QApplication.instance() or QApplication([])
+    monkeypatch.setattr("katip.ui.pill.ensure_overlay_rule", lambda: True)
+    monkeypatch.setattr("katip.app.QTimer.singleShot", lambda *args: None)
+    monkeypatch.setattr("katip.platform.target.capture_target", lambda: Target("fake", "editor"))
+    monkeypatch.setattr("katip.platform.target.target_unchanged", lambda _: True)
+
+    config = ConfigManager(tmp_path / "config.json")
+    config.set("provider", "groq")
+    config.set("sound_effects", False)
+    app = KatipApp(qapp, config=config)
+    service = Mock()
+    app._get_groq_service = lambda **kw: service
+    aborted = []
+
+    class FakeRecorder:
+        device_index = -1
+        device_name = ""
+        vad_mode = 2
+        last_error = ""
+        is_recording = False
+        is_capturing = False
+        has_pending_audio = False
+
+        def start_recording(self):
+            self.is_recording = True
+            self.has_pending_audio = True
+
+        def abort_recording(self):
+            aborted.append(True)
+            self.is_recording = False
+            self.has_pending_audio = False
+
+        def terminate(self):
+            pass
+
+    app.recorder = FakeRecorder()
+    try:
+        app.start_recording()
+        assert app.session.state == State.RECORDING
+        app._handle_trigger("cancel", "escape")
+        deadline = time.monotonic() + 2.0
+        while app.session.state != State.ERROR and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert aborted == [True]
+        assert app.session.state == State.ERROR
+        assert app.pending_audio == b""
+        assert app.pill.fallback.state == "hidden"
+        service.transcribe_and_format.assert_not_called()
+        # Next recording can start immediately without any recovery popup
+        app.start_recording()
+        assert app.session.state == State.RECORDING
+    finally:
+        app._pool.shutdown(wait=True, cancel_futures=True)
+        app.pill.close()
+        app.tray.hide()

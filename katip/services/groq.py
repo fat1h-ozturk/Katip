@@ -259,11 +259,65 @@ class GroqService:
         if _is_whisper_hallucination(raw, segments, vocabulary, aliases):
             self.diagnostics.event("failed", stage="stt", code="NO_SPEECH")
             raise ProviderError("NO_SPEECH", "stt", "Konuşma algılanamadı (sessizlik veya ortam gürültüsü).")
+
+        # On low-confidence turbo transcripts, retry once with whisper-large-v3 if time permits.
+        if self.stt_model == "whisper-large-v3-turbo":
+            raw, segments = self._maybe_upgrade_low_confidence(
+                audio_bytes, data, raw, segments, vocabulary, aliases, timeout
+            )
+
         raw = _strip_trailing_whisper_phantom(raw, segments)
         publish_transcript(self, raw, mode, vocabulary, language, aliases)
         result = self.format_transcript(raw, mode, vocabulary, language, aliases, timeout,
                                         segments, omitted)
         return replace(result, latency=round(time.monotonic() - start, 2))
+
+    @staticmethod
+    def _mean_logprob(segments: tuple[dict, ...]):
+        logprobs = [seg["avg_logprob"] for seg in segments if isinstance(seg.get("avg_logprob"), (int, float))]
+        return (sum(logprobs) / len(logprobs)) if logprobs else None
+
+    def _maybe_upgrade_low_confidence(
+        self,
+        audio_bytes: bytes,
+        base_data: dict,
+        raw: str,
+        segments: tuple[dict, ...],
+        vocabulary: tuple[str, ...],
+        aliases: dict,
+        timeout: int,
+    ) -> tuple[str, tuple[dict, ...]]:
+        base_lp = self._mean_logprob(segments)
+        if base_lp is None or base_lp >= -0.65:
+            return raw, segments
+        job = current_job()
+        if job and job.deadline and (job.deadline - time.monotonic()) < 15:
+            return raw, segments
+        upgrade_data = dict(base_data, model="whisper-large-v3")
+        try:
+            resp = self._post(
+                GROQ_AUDIO_URL,
+                stage="stt",
+                files={"file": ("audio.wav", audio_bytes, "audio/wav")},
+                data=upgrade_data,
+                timeout=min(timeout, 30),
+            )
+            if resp.status_code != 200:
+                return raw, segments
+            up_body = resp.json()
+            up_raw = up_body.get("text")
+            if not isinstance(up_raw, str) or not up_raw.strip():
+                return raw, segments
+            up_segments = _segments(up_body.get("segments"))
+            if _is_whisper_hallucination(up_raw, up_segments, vocabulary, aliases):
+                return raw, segments
+            up_lp = self._mean_logprob(up_segments)
+            if up_lp is None or up_lp > base_lp:
+                self.diagnostics.event("stt_upgraded", stage="stt", model="whisper-large-v3")
+                return up_raw, up_segments
+        except Exception:
+            pass
+        return raw, segments
 
     @formatting_stage
     def format_transcript(self, raw_transcript, mode="dictation", custom_vocabulary=None,

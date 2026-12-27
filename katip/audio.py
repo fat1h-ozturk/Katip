@@ -245,6 +245,22 @@ class AudioRecorder:
             self._capture_pcm = b""
             self._captured_bytes = 0
 
+    def abort_recording(self) -> None:
+        """Stop capture immediately and discard all buffered audio without DSP or STT."""
+        with self._lock:
+            self.is_recording = False
+            self._stop.set()
+            worker = self._thread
+        self.diagnostics.event("recording_aborted", stage="capture")
+        if worker and worker is not threading.current_thread():
+            worker.join(timeout=2.0)
+        with self._lock:
+            if not (self._thread and self._thread.is_alive()):
+                self._frames = []
+                self._capture_pcm = b""
+                self._captured_bytes = 0
+                self.last_error = ""
+
     def retry_audio(self, filtered=True) -> bytes:
         with self._lock:
             if self._thread and self._thread.is_alive():
@@ -439,7 +455,78 @@ class AudioRecorder:
             values.byteswap()
         return values
 
-    def _process_dsp(self, raw_pcm: bytes, padding_ms: int = 300) -> bytes:
+    def _high_pass_pcm(self, raw_bytes: bytes, cutoff_hz: float = 80.0) -> bytes:
+        """1st-order RC high-pass filter removing sub-80Hz desk rumble and breath pops."""
+        count = len(raw_bytes) // 2
+        if count < 2:
+            return raw_bytes
+        rc = 1.0 / (2.0 * math.pi * cutoff_hz)
+        dt = 1.0 / float(self.SAMPLE_RATE)
+        alpha = rc / (rc + dt)
+        prev_x = 0.0
+        prev_y = 0.0
+        output = bytearray()
+        total_bytes = count * 2
+        for offset in range(0, total_bytes, 8192):
+            values = self._samples(raw_bytes[offset:min(offset + 8192, total_bytes)])
+            filtered = array("h")
+            for x in values:
+                y = alpha * (prev_y + x - prev_x)
+                prev_x = float(x)
+                prev_y = y
+                iv = int(y)
+                if iv > 32767:
+                    iv = 32767
+                elif iv < -32768:
+                    iv = -32768
+                filtered.append(iv)
+            if sys.byteorder != "little":
+                filtered.byteswap()
+            output.extend(filtered.tobytes())
+        if len(raw_bytes) > total_bytes:
+            output.extend(raw_bytes[total_bytes:])
+        return bytes(output)
+
+    def _normalize_speech_rms(
+        self,
+        raw_bytes: bytes,
+        speech_rms: float,
+        target_rms: float = 0.15,
+        max_gain: float = 10.0,
+    ) -> bytes:
+        """RMS-targeted gain with a smooth tanh soft-limiter so plosives never crush speech."""
+        if not raw_bytes or speech_rms <= 0.0 or speech_rms >= target_rms:
+            return raw_bytes
+        gain = min(max_gain, target_rms / speech_rms)
+        if gain <= 1.05:
+            return raw_bytes
+        knee = 27000.0
+        headroom = 32767.0 - knee
+        output = bytearray()
+        total_bytes = (len(raw_bytes) // 2) * 2
+        for offset in range(0, total_bytes, 8192):
+            values = self._samples(raw_bytes[offset:min(offset + 8192, total_bytes)])
+            scaled = array("h")
+            for value in values:
+                v = value * gain
+                av = abs(v)
+                if av > knee:
+                    limited = knee + headroom * math.tanh((av - knee) / headroom)
+                    v = limited if v >= 0.0 else -limited
+                iv = int(v)
+                if iv > 32767:
+                    iv = 32767
+                elif iv < -32768:
+                    iv = -32768
+                scaled.append(iv)
+            if sys.byteorder != "little":
+                scaled.byteswap()
+            output.extend(scaled.tobytes())
+        if len(raw_bytes) > total_bytes:
+            output.extend(raw_bytes[total_bytes:])
+        return bytes(output)
+
+    def _process_dsp(self, raw_pcm: bytes, padding_ms: int = 450) -> bytes:
         vad = self._get_vad()
         if not raw_pcm or not vad:
             return self._normalize_pcm(raw_pcm)
@@ -462,17 +549,23 @@ class AudioRecorder:
         first = max(0, flags.index(True) - padding)
         last = min(frame_count, len(flags) - flags[::-1].index(True) + padding)
         speech_only = bytearray()
-        output = bytearray()
         for i in range(first, last):
-            frame = raw_pcm[i * frame_size:(i + 1) * frame_size]
             if flags[i]:
-                speech_only.extend(frame)
-            near = any(flags[max(0, i - padding):min(frame_count, i + padding + 1)])
-            output.extend(frame if near else b"\0" * len(frame))
-        # Reject near-silent ambient hiss before AGC amplifies it up to 12x.
-        if self._compute_rms(bytes(speech_only)) < 0.006:
+                speech_only.extend(raw_pcm[i * frame_size:(i + 1) * frame_size])
+        # Preserve natural mid-utterance pauses instead of injecting digital zero gaps.
+        trimmed = raw_pcm[first * frame_size:min(len(raw_pcm), last * frame_size)]
+        raw_speech_rms = self._compute_rms(bytes(speech_only))
+        if raw_speech_rms < 0.006:
             return b""
-        return self._normalize_pcm(bytes(output))
+        # Apply 80 Hz high-pass to strip desk rumble/pops (keep raw only for pure synthetic DC).
+        hp = self._high_pass_pcm(trimmed)
+        hp_rms = self._compute_rms(hp)
+        if hp_rms > 0.05 * raw_speech_rms:
+            trimmed = hp
+            speech_rms = max(hp_rms, raw_speech_rms * 0.7)
+        else:
+            speech_rms = raw_speech_rms
+        return self._normalize_speech_rms(trimmed, speech_rms)
 
     def _compute_rms(self, raw_bytes: bytes) -> float:
         count = len(raw_bytes) // 2

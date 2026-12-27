@@ -32,7 +32,9 @@ class GeminiService:
         audio_bytes: bytes,
         mode: str = "dictation",
         custom_vocabulary: Optional[List[str]] = None,
-        timeout: int = 90
+        timeout: int = 90,
+        language: str = "auto",
+        vocabulary_aliases=None,
     ) -> DictationResult:
         """
         Sends audio WAV bytes to Gemini and returns the common dictation result.
@@ -50,7 +52,14 @@ class GeminiService:
         if len(b64_audio) > GEMINI_INLINE_LIMIT:
             raise ProviderError("AUDIO_TOO_LARGE", "stt", "Kayıt Gemini'nin tek istek sınırını aşıyor (yaklaşık 7 dakika); "
                                 "kayıt korunuyor. Sesi kaydedebilir veya başka bir sağlayıcıyla yeniden işleyebilirsiniz.")
-        prompt = build_system_prompt(mode=mode, custom_vocabulary=custom_vocabulary)
+        from ..config import normalize_vocabulary_aliases
+        aliases = normalize_vocabulary_aliases(vocabulary_aliases or {})
+        prompt = build_system_prompt(
+            mode=mode,
+            custom_vocabulary=custom_vocabulary,
+            language=language,
+            vocabulary_aliases=aliases,
+        )
 
         url = GEMINI_API_URL.format(model=self.model)
         headers = {
@@ -105,8 +114,17 @@ class GeminiService:
             if any(not isinstance(text, str) for text in texts):
                 raise ValueError("invalid text")
             self.diagnostics.event("stt_finished", stage="stt")
-            return DictationResult(None, "".join(texts), latency, provider="gemini", mode=mode,
-                                   custom_vocabulary=tuple(custom_vocabulary or ()), llm_model=self.model)
+            return DictationResult(
+                None,
+                "".join(texts),
+                latency,
+                provider="gemini",
+                mode=mode,
+                language=language,
+                custom_vocabulary=tuple(custom_vocabulary or ()),
+                vocabulary_aliases=tuple(aliases.items()),
+                llm_model=self.model,
+            )
         except RuntimeError:
             raise
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):

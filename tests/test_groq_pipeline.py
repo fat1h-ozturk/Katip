@@ -166,3 +166,42 @@ def test_strip_trailing_whisper_phantom_cleans_subtitle_credits():
         {"text": "Thank you for watching.", "no_speech_prob": 0.62},
     )
     assert _strip_trailing_whisper_phantom("Merhaba dünya. Thank you for watching.", segs) == "Merhaba dünya."
+
+
+def test_groq_turbo_upgrades_to_large_v3_on_low_confidence():
+    service = GroqService("fake", stt_model="whisper-large-v3-turbo")
+    low_conf = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "text": "Kağıt tip",
+            "segments": [{"text": "Kağıt tip", "avg_logprob": -0.82, "no_speech_prob": 0.1}],
+        },
+    )
+    high_conf = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "text": "Kâtip",
+            "segments": [{"text": "Kâtip", "avg_logprob": -0.18, "no_speech_prob": 0.05}],
+        },
+    )
+    with patch.object(service._session, "post", side_effect=[low_conf, high_conf, reply('{"text":"Kâtip"}')]) as post:
+        result = service.transcribe_and_format(b"fake_wav", language="tr")
+    assert result.raw_transcript == "Kâtip"
+    assert result.formatted_text == "Kâtip"
+    assert post.call_count == 3
+    assert post.call_args_list[0].kwargs["data"]["model"] == "whisper-large-v3-turbo"
+    assert post.call_args_list[1].kwargs["data"]["model"] == "whisper-large-v3"
+
+
+def test_gemini_prompt_includes_language_and_aliases():
+    from katip.prompts import build_system_prompt
+
+    prompt = build_system_prompt(
+        mode="dictation",
+        custom_vocabulary=["Kâtip", "DeepSeek"],
+        language="tr",
+        vocabulary_aliases={"kağıt tip": "Kâtip", "altacan": "Alt Ajan"},
+    )
+    assert "'tr'" in prompt
+    assert "kağıt tip -> Kâtip" in prompt
+    assert "altacan -> Alt Ajan" in prompt
