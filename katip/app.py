@@ -371,10 +371,17 @@ class KatipApp:
         self.sound.play("start")
         self.pill.show_recording(mode=job.settings.get("mode", "dictation"))
         self.tray.set_recording(True)
+        self._set_recording_active(True)
+
+    def _set_recording_active(self, active: bool) -> None:
+        mgr = getattr(self, "hotkey_mgr", None)
+        if mgr is not None and hasattr(mgr, "set_recording_active"):
+            mgr.set_recording_active(active)
 
     def stop_recording_and_process(self, source="hotkey") -> None:
         if not self.recorder.is_recording:
             return
+        self._set_recording_active(False)
         self.session.transition(State.DRAINING)
         self.diagnostics.event("stop_requested", stage="capture", source=source)
         self.sound.play("stop")
@@ -597,6 +604,7 @@ class KatipApp:
         self.pill.show_success(latency=latency)
 
     def _on_processing_error(self, error_message: str) -> None:
+        self._set_recording_active(False)
         self.session.transition(State.ERROR)
         self.last_error = error_message
         self.tray.set_recording(False)
@@ -611,6 +619,7 @@ class KatipApp:
         if self.is_busy_processing or self.pending_audio:
             self._notify_recovery(error_message)
             return
+        self._set_recording_active(False)
         self.diagnostics.event("stop_requested", stage="capture", source="capture_error")
         self.session.transition(State.DRAINING)
         self._spawn(self._drain_worker, self.session.job)

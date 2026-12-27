@@ -47,6 +47,59 @@ def compare_literals(raw: str, formatted: str) -> tuple[str, ...]:
                  if before[literal] != after[literal])
 
 
+_WHISPER_PHANTOM_PHRASES = frozenset({
+    "thank you",
+    "thank you for watching",
+    "thanks for watching",
+    "thank you very much",
+    "please subscribe",
+    "subscribe",
+    "subtitles by",
+    "izlediginiz icin tesekkurler",
+    "izlediğiniz için teşekkürler",
+    "abone olmayı unutmayın",
+    "altyazı m k",
+    "you",
+    "bye",
+})
+
+
+def _normalize_phrase(text: str) -> str:
+    cleaned = re.sub(r"[^\w\s]", " ", (text or "").lower(), flags=re.UNICODE)
+    return " ".join(cleaned.split())
+
+
+def _is_whisper_hallucination(
+    raw_text: str,
+    segments: tuple[dict, ...],
+    custom_vocabulary=(),
+    vocabulary_aliases=None,
+) -> bool:
+    """Detect Whisper silence hallucinations using segment confidence and prompt-echo checks."""
+    norm = _normalize_phrase(raw_text)
+    if not norm:
+        return True
+    probs = [seg["no_speech_prob"] for seg in segments if isinstance(seg.get("no_speech_prob"), (int, float))]
+    if not probs:
+        return False
+    # All segments overwhelmingly marked as non-speech
+    if all(p >= 0.70 for p in probs):
+        return True
+    logprobs = [seg["avg_logprob"] for seg in segments if isinstance(seg.get("avg_logprob"), (int, float))]
+    if all(p >= 0.50 for p in probs) and logprobs and all(lp <= -0.85 for lp in logprobs):
+        return True
+    if all(p >= 0.45 for p in probs):
+        if norm in _WHISPER_PHANTOM_PHRASES:
+            return True
+        vocab_words = set()
+        for term in list(custom_vocabulary or ()) + list((vocabulary_aliases or {}).values()):
+            vocab_words.update(_normalize_phrase(term).split())
+        words = norm.split()
+        if words and vocab_words and all(word in vocab_words for word in words):
+            return True
+    return False
+
+
 def _segments(value) -> tuple[dict, ...]:
     if not isinstance(value, list):
         return ()
@@ -169,9 +222,13 @@ class GroqService:
                 raise ValueError("invalid text")
         except (ValueError, TypeError, KeyError):
             raise ProviderError("OUTPUT_INVALID", "stt", "Groq Whisper yanıtı ayrıştırılamadı.") from None
+        segments = _segments(body.get("segments"))
+        if _is_whisper_hallucination(raw, segments, vocabulary, aliases):
+            self.diagnostics.event("failed", stage="stt", code="NO_SPEECH")
+            raise ProviderError("NO_SPEECH", "stt", "Konuşma algılanamadı (sessizlik veya ortam gürültüsü).")
         publish_transcript(self, raw, mode, vocabulary, language, aliases)
         result = self.format_transcript(raw, mode, vocabulary, language, aliases, timeout,
-                                        _segments(body.get("segments")), omitted)
+                                        segments, omitted)
         return replace(result, latency=round(time.monotonic() - start, 2))
 
     @formatting_stage

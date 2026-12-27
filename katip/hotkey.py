@@ -74,6 +74,15 @@ _MACOS_MODIFIER_KEY_CODES = {
     0x38: ("shift", "shift-left"), 0x3C: ("shift", "shift-right"),
 }
 
+_MACOS_ENTER_KEY_CODES = frozenset({0x24, 0x4C})  # RETURN, keypad ENTER
+
+_PYNPUT_MODIFIER_NAMES = frozenset({
+    "ctrl", "ctrl_l", "ctrl_r",
+    "alt", "alt_l", "alt_r", "alt_gr",
+    "shift", "shift_l", "shift_r",
+    "cmd", "cmd_l", "cmd_r",
+})
+
 # Safe optional imports
 HAS_EVDEV = False
 try:
@@ -90,6 +99,245 @@ try:
     HAS_PYNPUT = True
 except ImportError:
     pynput_keyboard = None
+
+
+def _evdev_modifier_codes() -> Set[int]:
+    if not HAS_EVDEV or ecodes is None:
+        return set()
+    return {
+        ecodes.KEY_LEFTCTRL, ecodes.KEY_RIGHTCTRL,
+        ecodes.KEY_LEFTALT, ecodes.KEY_RIGHTALT,
+        ecodes.KEY_LEFTSHIFT, ecodes.KEY_RIGHTSHIFT,
+        ecodes.KEY_LEFTMETA, ecodes.KEY_RIGHTMETA,
+    }
+
+
+def _evdev_enter_codes() -> Set[int]:
+    if not HAS_EVDEV or ecodes is None:
+        return set()
+    return {ecodes.KEY_ENTER, ecodes.KEY_KPENTER}
+
+
+class EnterKeyWatcher:
+    """Watches passively for plain Enter key-down only while recording is active.
+
+    Never grabs keyboards exclusively. Ignores virtual ydotool devices,
+    modifier+Enter combinations, key repeats, and key releases. Fires at most
+    once per start() session.
+    """
+
+    def __init__(self, on_enter: Callable[[], None]):
+        self._on_enter = on_enter
+        self._lock = threading.Lock()
+        self._stop_event: Optional[threading.Event] = None
+        self._thread: Optional[threading.Thread] = None
+        self._pynput_listener = None
+        self._active = False
+
+    @property
+    def is_active(self) -> bool:
+        with self._lock:
+            return self._active
+
+    def start(self) -> None:
+        with self._lock:
+            if self._active:
+                return
+            stop_event = threading.Event()
+            self._stop_event = stop_event
+            self._active = True
+
+            if sys.platform.startswith("linux"):
+                if not HAS_EVDEV:
+                    return
+                thread = threading.Thread(
+                    target=self._run_linux,
+                    args=(stop_event,),
+                    name="katip-enter-watcher",
+                    daemon=True,
+                )
+                self._thread = thread
+                thread.start()
+            elif sys.platform != "darwin" and HAS_PYNPUT:
+                self._start_pynput(stop_event)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._active = False
+            stop_event = self._stop_event
+            self._stop_event = None
+            listener = self._pynput_listener
+            self._pynput_listener = None
+        if stop_event is not None:
+            stop_event.set()
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _open_linux_keyboards() -> dict:
+        keyboards = {}
+        if not HAS_EVDEV or evdev is None or ecodes is None:
+            return keyboards
+        try:
+            paths = list(evdev.list_devices())
+        except Exception:
+            return keyboards
+        for path in paths:
+            device = None
+            try:
+                device = evdev.InputDevice(path)
+                caps = device.capabilities().get(ecodes.EV_KEY, [])
+                if "ydotool" in device.name.lower() or ecodes.KEY_A not in caps:
+                    device.close()
+                    continue
+                keyboards[path] = device
+            except Exception:
+                if device is not None:
+                    try:
+                        device.close()
+                    except Exception:
+                        pass
+        return keyboards
+
+    @staticmethod
+    def _process_evdev_event(
+        code: int,
+        value: int,
+        active_modifiers: Set[int],
+        modifier_codes: Set[int],
+        enter_codes: Set[int],
+    ) -> bool:
+        """Processes one EV_KEY event; returns True on plain Enter key-down."""
+        if code in modifier_codes:
+            if value in (1, 2):
+                active_modifiers.add(code)
+            elif value == 0:
+                active_modifiers.discard(code)
+            return False
+        if code in enter_codes and value == 1:
+            return not active_modifiers
+        return False
+
+    def _run_linux(self, stop_event: threading.Event) -> None:
+        if not HAS_EVDEV or evdev is None or ecodes is None:
+            return
+        modifier_codes = _evdev_modifier_codes()
+        enter_codes = _evdev_enter_codes()
+        keyboards = self._open_linux_keyboards()
+        if not keyboards:
+            return
+
+        active_modifiers: Set[int] = set()
+        for device in keyboards.values():
+            try:
+                active_modifiers.update(set(device.active_keys()) & modifier_codes)
+            except Exception:
+                pass
+
+        triggered = False
+        try:
+            while not stop_event.is_set() and keyboards and not triggered:
+                try:
+                    readable, _, _ = select.select(list(keyboards.values()), [], [], 0.1)
+                except (OSError, ValueError):
+                    break
+                for device in readable:
+                    if stop_event.is_set() or triggered:
+                        break
+                    try:
+                        for event in device.read():
+                            if event.type != ecodes.EV_KEY:
+                                continue
+                            if self._process_evdev_event(
+                                event.code,
+                                event.value,
+                                active_modifiers,
+                                modifier_codes,
+                                enter_codes,
+                            ):
+                                triggered = True
+                                break
+                    except OSError:
+                        try:
+                            device.close()
+                        except Exception:
+                            pass
+                        keyboards = {p: d for p, d in keyboards.items() if d is not device}
+                        active_modifiers.clear()
+        finally:
+            for device in keyboards.values():
+                try:
+                    device.close()
+                except Exception:
+                    pass
+
+        if triggered and not stop_event.is_set():
+            with self._lock:
+                if self._stop_event is stop_event:
+                    self._active = False
+                    self._stop_event = None
+            stop_event.set()
+            try:
+                self._on_enter()
+            except Exception as error:
+                print(f"[Hotkey] Enter stop callback error: {error}")
+
+    def _start_pynput(self, stop_event: threading.Event) -> None:
+        if not HAS_PYNPUT or pynput_keyboard is None:
+            return
+        active_modifiers: Set[str] = set()
+        triggered = False
+        local_lock = threading.Lock()
+
+        def on_press(key):
+            nonlocal triggered
+            if stop_event.is_set():
+                return False
+            name = getattr(key, "name", None)
+            with local_lock:
+                if name in _PYNPUT_MODIFIER_NAMES:
+                    active_modifiers.add(name)
+                    return None
+                is_enter = (
+                    key == pynput_keyboard.Key.enter
+                    or name == "enter"
+                )
+                if is_enter and not active_modifiers and not triggered:
+                    triggered = True
+                    stop_event.set()
+                else:
+                    return None
+            with self._lock:
+                if self._stop_event is stop_event:
+                    self._active = False
+                    self._stop_event = None
+                    self._pynput_listener = None
+            try:
+                self._on_enter()
+            except Exception as error:
+                print(f"[Hotkey] Enter stop callback error: {error}")
+            return False
+
+        def on_release(key):
+            if stop_event.is_set():
+                return False
+            name = getattr(key, "name", None)
+            if name in _PYNPUT_MODIFIER_NAMES:
+                with local_lock:
+                    active_modifiers.discard(name)
+            return None
+
+        try:
+            listener = pynput_keyboard.Listener(on_press=on_press, on_release=on_release)
+            self._pynput_listener = listener
+            listener.start()
+        except Exception as error:
+            print(f"[Hotkey] Failed to start pynput Enter watcher: {error}")
+            self._active = False
+            self._stop_event = None
 
 
 class HotkeyManager:
@@ -142,6 +390,25 @@ class HotkeyManager:
         self._macos_pressed_keys: Set[int] = set()
         self._macos_pressed_modifiers: Set[int] = set()
         self._macos_combo = None
+        self._macos_enter_armed = False
+        self._enter_watcher = EnterKeyWatcher(self._trigger_enter_stop)
+
+    def _trigger_enter_stop(self) -> None:
+        if self.on_release:
+            self.on_release("enter")
+        elif self.on_toggle:
+            self.on_toggle("enter")
+
+    def set_recording_active(self, active: bool) -> None:
+        """Arms or disarms the passive Enter-to-stop watcher for the active recording."""
+        if sys.platform == "darwin":
+            with self._lock:
+                self._macos_enter_armed = bool(active)
+            return
+        if active:
+            self._enter_watcher.start()
+        else:
+            self._enter_watcher.stop()
 
     @property
     def hotkey_status(self):
@@ -216,6 +483,7 @@ class HotkeyManager:
     def stop(self) -> None:
         self.is_running = False
         self._stop_event.set()
+        self.set_recording_active(False)
         if self._pynput_listener:
             try:
                 self._pynput_listener.stop()
@@ -413,6 +681,20 @@ class HotkeyManager:
                 name for code, (name, _label) in _MACOS_MODIFIER_KEY_CODES.items()
                 if code in self._macos_pressed_modifiers
             }
+
+            if (
+                event_type == kCGEventKeyDown
+                and key_code in _MACOS_ENTER_KEY_CODES
+                and not active_modifiers
+            ):
+                should_stop = False
+                with self._lock:
+                    if self._macos_enter_armed:
+                        self._macos_enter_armed = False
+                        should_stop = True
+                if should_stop:
+                    self._trigger_enter_stop()
+                    return event
 
             required_modifiers, required_key = self._macos_combo
             if event_type == kCGEventKeyDown and key_code == required_key:

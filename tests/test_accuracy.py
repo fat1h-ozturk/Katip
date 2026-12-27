@@ -102,6 +102,21 @@ def test_audio_vad_pure_silence_rejection():
     assert recorder._encode_wav(frames) == b""
 
 
+def test_audio_vad_rejects_single_keystroke_click_and_ambient_hiss():
+    recorder = AudioRecorder()
+    # Single 30ms click amid silence -> < 3 speech frames -> rejected
+    click = struct.pack("<h", 8000) * 480
+    raw_click = (b"\x00" * 960) * 5 + click + (b"\x00" * 960) * 5
+    recorder._vad = MagicMock()
+    recorder._vad.is_speech.side_effect = lambda frame, rate: any(frame)
+    assert recorder._process_dsp(raw_click) == b""
+
+    # Low ambient hiss (peak ~30, RMS ~0.0009) across many frames -> rejected before 12x AGC
+    hiss = struct.pack("<h", 30) * (480 * 10)
+    recorder._vad.is_speech.side_effect = lambda frame, rate: True
+    assert recorder._process_dsp(hiss) == b""
+
+
 def test_audio_vad_speech_preservation():
     recorder = AudioRecorder()
     # Generate 1 second of 300Hz sine wave (simulating voice)

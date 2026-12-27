@@ -136,3 +136,20 @@ def test_formatter_http_failure_reports_status_without_private_body(status):
     response.json.assert_not_called()
     if status == 404:
         assert "modeli bulunamadı" in result.warning
+
+
+@pytest.mark.parametrize("text,segments,vocab", [
+    ("Thank you for watching.", [{"no_speech_prob": 0.88, "avg_logprob": -0.4, "text": "Thank you for watching."}], ()),
+    ("Thank you for watching.", [{"no_speech_prob": 0.50, "avg_logprob": -0.5, "text": "Thank you for watching."}], ()),
+    ("PySide6, Wayland.", [{"no_speech_prob": 0.52, "avg_logprob": -0.6, "text": "PySide6, Wayland."}], ("PySide6", "Wayland")),
+    ("Rastgele fısıltı", [{"no_speech_prob": 0.55, "avg_logprob": -1.1, "text": "Rastgele fısıltı"}], ()),
+])
+def test_whisper_silence_hallucinations_raise_no_speech(text, segments, vocab):
+    from katip.domain.errors import ProviderError
+
+    service = GroqService("fake")
+    stt = MagicMock(status_code=200, json=lambda: {"text": text, "segments": segments})
+    with patch.object(service._session, "post", return_value=stt):
+        with pytest.raises(ProviderError) as exc_info:
+            service.transcribe_and_format(b"fake_wav", custom_vocabulary=list(vocab), language="auto")
+    assert exc_info.value.code == "NO_SPEECH"
