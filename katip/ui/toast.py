@@ -90,7 +90,7 @@ class UpdateNotificationToast(QWidget):
         header_layout = QHBoxLayout()
         header_layout.setSpacing(8)
 
-        title_lbl = QLabel(f"⚡ Yeni Güncelleme: {new_version}")
+        title_lbl = QLabel(f"Yeni Güncelleme: {new_version}")
         title_lbl.setObjectName("toastTitle")
         header_layout.addWidget(title_lbl)
         header_layout.addStretch()

@@ -40,6 +40,17 @@ from ..desktop import (
 
 from .styles import MINIMAL_DARK_STYLE
 
+_SAVE_BTN_DEFAULT_TEXT = "Kaydet"
+_SAVE_BTN_SAVED_TEXT = "✓ Kaydedildi"
+_SAVE_BTN_SAVED_STYLE = (
+    "background-color: #27272a; color: #fafafa; "
+    "border: 1px solid #52525b; font-weight: 600;"
+)
+_SAVE_FEEDBACK_MS = 1400
+_KEY_SHOW_TEXT = "Göster"
+_KEY_HIDE_TEXT = "Gizle"
+_PASTE_TEST_SAMPLE = "Kâtip metin denemesi"
+
 
 def parse_vocabulary_aliases(text: str) -> dict[str, str]:
     """Parse multiline hints and detect conflicts before a dict can overwrite them."""
@@ -113,7 +124,7 @@ class SettingsDialog(QDialog):
         main_layout.setSpacing(16)
 
         # Title
-        title_label = QLabel("⚡ Kâtip Ayarları")
+        title_label = QLabel("Kâtip Ayarları")
         title_label.setStyleSheet("font-size: 18px; font-weight: bold; color: #ffffff;")
         main_layout.addWidget(title_label)
 
@@ -152,8 +163,7 @@ class SettingsDialog(QDialog):
         self.gemini_key_edit = QLineEdit()
         self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.gemini_key_edit.setPlaceholderText("AIzaSy...")
-        self.toggle_key_btn = QPushButton("👁")
-        self.toggle_key_btn.setFixedWidth(36)
+        self.toggle_key_btn = QPushButton(_KEY_SHOW_TEXT)
         self.toggle_key_btn.clicked.connect(self._toggle_key_visibility)
         key_layout.addWidget(self.gemini_key_edit)
         key_layout.addWidget(self.toggle_key_btn)
@@ -304,7 +314,7 @@ class SettingsDialog(QDialog):
         audio_layout.addRow("Gürültü Filtreleme (VAD):", self.vad_combo)
 
         test_mic_layout = QHBoxLayout()
-        self.test_mic_btn = QPushButton("🎙️ Mikrofonu Test Et (2 sn)")
+        self.test_mic_btn = QPushButton("Mikrofonu Test Et (2 sn)")
         self.test_mic_btn.clicked.connect(self._test_microphone)
         self.mic_status_lbl = QLabel("Ses testi için butona tıklayın ve konuşun.")
         self.mic_status_lbl.setStyleSheet("color: #a1a1aa; font-size: 11px;")
@@ -382,10 +392,10 @@ class SettingsDialog(QDialog):
 
         # Bottom Buttons
         btn_layout = QHBoxLayout()
-        self.test_paste_btn = QPushButton("📋 Otomatik Yapıştırmayı Test Et")
+        self.test_paste_btn = QPushButton("Otomatik Yapıştırmayı Test Et")
         self.test_paste_btn.clicked.connect(self._test_injection)
 
-        self.save_btn = QPushButton("Kaydet")
+        self.save_btn = QPushButton(_SAVE_BTN_DEFAULT_TEXT)
         self.save_btn.setObjectName("primaryBtn")
         self.save_btn.clicked.connect(self._save_settings)
 
@@ -397,6 +407,22 @@ class SettingsDialog(QDialog):
         btn_layout.addWidget(self.cancel_btn)
         btn_layout.addWidget(self.save_btn)
         main_layout.addLayout(btn_layout)
+
+        # Lock dynamic-label button dimensions so state text changes never shift layout.
+        def _lock_button_width(btn: QPushButton, labels: tuple[str, ...], extra_pad: int) -> None:
+            btn.ensurePolished()
+            fm = btn.fontMetrics()
+            current_w = fm.horizontalAdvance(btn.text())
+            max_w = max(fm.horizontalAdvance(label) for label in labels)
+            chrome_w = max(36, btn.sizeHint().width() - current_w + extra_pad)
+            btn.setFixedWidth(max_w + chrome_w)
+
+        _lock_button_width(self.toggle_key_btn, (_KEY_SHOW_TEXT, _KEY_HIDE_TEXT), extra_pad=6)
+        _lock_button_width(self.save_btn, (_SAVE_BTN_DEFAULT_TEXT, _SAVE_BTN_SAVED_TEXT), extra_pad=10)
+        self.cancel_btn.ensurePolished()
+        self.save_btn.setFixedHeight(
+            max(self.save_btn.sizeHint().height(), self.cancel_btn.sizeHint().height())
+        )
         
         # Make all inputs stretch to uniform maximum width
         for widget in self.findChildren(QComboBox) + self.findChildren(QLineEdit):
@@ -459,8 +485,10 @@ class SettingsDialog(QDialog):
     def _toggle_key_visibility(self) -> None:
         if self.gemini_key_edit.echoMode() == QLineEdit.EchoMode.Password:
             self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.toggle_key_btn.setText(_KEY_HIDE_TEXT)
         else:
             self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+            self.toggle_key_btn.setText(_KEY_SHOW_TEXT)
 
     def _update_desktop_status(self) -> None:
         installed = is_desktop_installed()
@@ -621,9 +649,9 @@ class SettingsDialog(QDialog):
             return
 
         # Görsel onay: pencereyi kapatmadan butonda "Kaydedildi" göster
-        self.save_btn.setText("✓ Kaydedildi!")
-        self.save_btn.setStyleSheet("background-color: #16a34a; color: #ffffff;")
-        self._save_timer.start(1500)
+        self.save_btn.setText(_SAVE_BTN_SAVED_TEXT)
+        self.save_btn.setStyleSheet(_SAVE_BTN_SAVED_STYLE)
+        self._save_timer.start(_SAVE_FEEDBACK_MS)
 
     def _update_whisper_budget_hint(self) -> None:
         try:
@@ -638,7 +666,7 @@ class SettingsDialog(QDialog):
         )
 
     def _reset_save_btn(self) -> None:
-        self.save_btn.setText("Kaydet")
+        self.save_btn.setText(_SAVE_BTN_DEFAULT_TEXT)
         self.save_btn.setStyleSheet("")
 
     def _load_devices_worker(self):
@@ -746,7 +774,7 @@ class SettingsDialog(QDialog):
 
     def _injection_test_worker(self, injector):
         try:
-            success = injector.inject_text("🎉 Kâtip metin denemesi")
+            success = injector.inject_text(_PASTE_TEST_SAMPLE)
             error = injector.last_error if not success else ""
         except Exception:
             success, error = False, "Metin testi tamamlanamadı."
@@ -761,7 +789,7 @@ class SettingsDialog(QDialog):
         self._injection_running = False
         self.test_paste_btn.setEnabled(True)
         self.save_btn.setEnabled(True)
-        if self._injection_target.text() == "🎉 Kâtip metin denemesi":
+        if self._injection_target.text() == _PASTE_TEST_SAMPLE:
             QMessageBox.information(
                 self, "Test Başarılı", "Metin test alanına ulaştı ve doğrulandı."
             )

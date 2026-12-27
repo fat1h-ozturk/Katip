@@ -153,3 +153,16 @@ def test_whisper_silence_hallucinations_raise_no_speech(text, segments, vocab):
         with pytest.raises(ProviderError) as exc_info:
             service.transcribe_and_format(b"fake_wav", custom_vocabulary=list(vocab), language="auto")
     assert exc_info.value.code == "NO_SPEECH"
+
+
+def test_strip_trailing_whisper_phantom_cleans_subtitle_credits():
+    from katip.services.groq import _strip_trailing_whisper_phantom
+
+    assert _strip_trailing_whisper_phantom("Görseli göndermiş oluyor yapay zekaya. Altyazı M.K.", ()) == (
+        "Görseli göndermiş oluyor yapay zekaya."
+    )
+    segs = (
+        {"text": "Merhaba dünya.", "no_speech_prob": 0.05},
+        {"text": "Thank you for watching.", "no_speech_prob": 0.62},
+    )
+    assert _strip_trailing_whisper_phantom("Merhaba dünya. Thank you for watching.", segs) == "Merhaba dünya."

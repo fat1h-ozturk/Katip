@@ -45,6 +45,8 @@ def block_desktop_side_effects(monkeypatch):
     monkeypatch.setattr(hotkey.HotkeyManager, "_start_macos_listener", deny)
     monkeypatch.setattr(hotkey.HotkeyManager, "_run_evdev_listener", deny)
     monkeypatch.setattr(hotkey.HotkeyManager, "_run_linux_listener", lambda self: None)
+    monkeypatch.setattr(hotkey.EnterKeyWatcher, "_run_kde_enter_grab", lambda self, stop_event: False)
+    monkeypatch.setattr(hotkey.EnterKeyWatcher, "cleanup_stale_kde_grab", classmethod(lambda cls: None))
 
 
 @pytest.fixture(autouse=True)

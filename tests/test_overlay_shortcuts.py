@@ -275,6 +275,58 @@ def test_ready_helper_write_failure_falls_back_to_qt(overlay):
     assert pill.isVisible() and pill.state == 'recording'
 
 
+def test_overlay_failed_is_idempotent(overlay):
+    controller, pill, process = overlay
+    controller.show_recording('dictation')
+    assert pill.shows.count == 0
+    assert not pill._anim_timer.isActive()
+    controller._failed()
+    controller._failed()
+    controller._failed(0, None)
+    assert controller._dead is True
+    process.kill.assert_called_once()
+    assert pill.shows.count == 1
+    assert pill.isVisible() and pill.state == 'recording'
+    assert pill._anim_timer.isActive()
+
+
+@pytest.mark.parametrize('trigger', ['success', 'error'])
+def test_read_ready_does_not_replay_expired_transient_command(overlay, trigger):
+    controller, pill, process = overlay
+    if trigger == 'success':
+        controller.show_success(0.4)
+    else:
+        controller.show_error('Geçici hata')
+    assert not pill._anim_timer.isActive()
+    # Auto-hide timer finishes before the GTK helper completes startup.
+    pill.hide_pill()
+    assert pill.state == 'hidden'
+    controller._read_ready()
+    assert controller._ready is True
+    assert controller._last is None
+    process.write.assert_not_called()
+
+
+def test_read_ready_ignored_when_closing_and_anim_timer_stopped_under_helper(overlay):
+    controller, pill, process = overlay
+    controller._read_ready()
+    controller.show_recording('dictation')
+    assert not pill._anim_timer.isActive()
+    controller.show_processing()
+    assert not pill._anim_timer.isActive()
+    controller.show_success(0.25)
+    assert not pill._anim_timer.isActive()
+    controller.show_error('Hata')
+    assert not pill._anim_timer.isActive()
+
+    process.readAllStandardOutput.reset_mock()
+    process.write.reset_mock()
+    controller.close()
+    controller._read_ready()
+    process.readAllStandardOutput.assert_not_called()
+    process.write.assert_not_called()
+
+
 @pytest.mark.parametrize('find_spec', [lambda _name: None, Mock(side_effect=ValueError('gi.__spec__ is None'))])
 def test_frozen_build_without_pygobject_uses_qt_overlay(monkeypatch, find_spec):
     from PySide6.QtWidgets import QApplication

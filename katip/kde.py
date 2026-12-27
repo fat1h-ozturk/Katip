@@ -20,7 +20,31 @@ _RULE = {
     "acceptfocusrule": "2",  # Force; Qt's no-focus hint is insufficient on KWin.
     "above": "true",
     "aboverule": "2",
+    "skiptaskbar": "true",
+    "skiptaskbarrule": "2",
+    "skipswitcher": "true",
+    "skipswitcherrule": "2",
+    "skippager": "true",
+    "skippagerrule": "2",
 }
+
+
+def _top_center_position(pill_width: int = 264, top_margin: int = 28):
+    """Compute top-center logical coordinates for KWin placement on Wayland."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        screen = app.primaryScreen() if app is not None else None
+        if screen is None:
+            return None
+        geom = screen.availableGeometry()
+        if geom.width() <= 0 or geom.height() <= 0:
+            return None
+        x = geom.x() + max(0, (geom.width() - pill_width) // 2)
+        y = geom.y() + top_margin
+        return f"{x},{y}"
+    except Exception:
+        return None
 
 
 def _tools():
@@ -80,7 +104,12 @@ def ensure_overlay_rule() -> bool:
     try:
         config.parent.mkdir(parents=True, exist_ok=True)
         changed = False
-        for key, value in _RULE.items():
+        rule = dict(_RULE)
+        pos = _top_center_position()
+        if pos is not None:
+            rule["position"] = pos
+            rule["positionrule"] = "2"  # Force top-center; Wayland clients cannot move() toplevels.
+        for key, value in rule.items():
             if read(_RULE_GROUP, key) != value:
                 write(_RULE_GROUP, key, value)
                 changed = True

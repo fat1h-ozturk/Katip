@@ -148,10 +148,12 @@ class EnterKeyWatcher:
             self._active = True
 
             if sys.platform.startswith("linux"):
-                if not HAS_EVDEV:
+                if not HAS_EVDEV and not self._is_kde_session():
+                    self._active = False
+                    self._stop_event = None
                     return
                 thread = threading.Thread(
-                    target=self._run_linux,
+                    target=self._run_linux_dispatch,
                     args=(stop_event,),
                     name="katip-enter-watcher",
                     daemon=True,
@@ -161,6 +163,152 @@ class EnterKeyWatcher:
             elif sys.platform != "darwin" and HAS_PYNPUT:
                 self._start_pynput(stop_event)
 
+    @staticmethod
+    def _is_kde_session() -> bool:
+        desktops = os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+        return sys.platform.startswith("linux") and "KDE" in desktops and bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
+
+    def _fire_if_current(self, stop_event: threading.Event) -> None:
+        should_fire = False
+        with self._lock:
+            if not stop_event.is_set() and self._stop_event is stop_event:
+                self._active = False
+                self._stop_event = None
+                stop_event.set()
+                should_fire = True
+        if should_fire:
+            try:
+                self._on_enter()
+            except Exception as error:
+                print(f"[Hotkey] Enter stop callback error: {error}")
+
+    def _run_linux_dispatch(self, stop_event: threading.Event) -> None:
+        if self._is_kde_session():
+            try:
+                if self._run_kde_enter_grab(stop_event):
+                    return
+            except Exception as error:
+                print(f"[Hotkey] KDE transient Enter grab unavailable, falling back to evdev: {error}")
+        self._run_linux(stop_event)
+
+    def _run_kde_enter_grab(self, stop_event: threading.Event) -> bool:
+        """Temporarily swallow plain Return/Enter via KDE KGlobalAccel while recording.
+
+        Uses a dedicated D-Bus connection with SetPresent|NoAutoloading (flags=6) so
+        KWin intercepts Enter before the focused app sees it, never persists to
+        kglobalshortcutsrc, and automatically deactivates on stop or process exit.
+        """
+        import asyncio
+        from dbus_next import Message, MessageType
+        from dbus_next.aio import MessageBus
+
+        action = ["katip-recording", "stop_enter", "Kâtip", "Kaydı Enter ile bitir"]
+        # Qt::Key_Return = 0x01000004, Qt::Key_Enter (keypad) = 0x01000005
+        enter_keys = [0x01000004, 0x01000005]
+        triggered = False
+
+        async def _session() -> bool:
+            nonlocal triggered
+            bus = await asyncio.wait_for(MessageBus().connect(), timeout=1.5)
+            registered = False
+            hit = asyncio.Event()
+
+            def _on_msg(message):
+                nonlocal triggered
+                if (
+                    message.interface == "org.kde.kglobalaccel.Component"
+                    and message.member == "globalShortcutPressed"
+                    and len(message.body) >= 2
+                    and message.body[0] == action[0]
+                    and message.body[1] == action[1]
+                ):
+                    triggered = True
+                    hit.set()
+
+            bus.add_message_handler(_on_msg)
+            try:
+                await asyncio.wait_for(
+                    bus.call(Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="AddMatch",
+                        signature="s",
+                        body=["type='signal',sender='org.kde.kglobalaccel',interface='org.kde.kglobalaccel.Component',member='globalShortcutPressed'"],
+                    )),
+                    timeout=1.5,
+                )
+                r1 = await asyncio.wait_for(
+                    bus.call(Message(
+                        destination="org.kde.kglobalaccel",
+                        path="/kglobalaccel",
+                        interface="org.kde.KGlobalAccel",
+                        member="doRegister",
+                        signature="as",
+                        body=[action],
+                    )),
+                    timeout=1.5,
+                )
+                if r1.message_type == MessageType.ERROR:
+                    return False
+                registered = True
+                r2 = await asyncio.wait_for(
+                    bus.call(Message(
+                        destination="org.kde.kglobalaccel",
+                        path="/kglobalaccel",
+                        interface="org.kde.KGlobalAccel",
+                        member="setShortcut",
+                        signature="asaiu",
+                        body=[action, enter_keys, 6],
+                    )),
+                    timeout=1.5,
+                )
+                if r2.message_type == MessageType.ERROR or not r2.body or not r2.body[0]:
+                    return False
+
+                while not stop_event.is_set() and bus.connected and not hit.is_set():
+                    try:
+                        await asyncio.wait_for(hit.wait(), timeout=0.03)
+                    except asyncio.TimeoutError:
+                        pass
+                return True
+            finally:
+                if registered and bus.connected:
+                    try:
+                        await asyncio.wait_for(
+                            bus.call(Message(
+                                destination="org.kde.kglobalaccel",
+                                path="/kglobalaccel",
+                                interface="org.kde.KGlobalAccel",
+                                member="setInactive",
+                                signature="as",
+                                body=[action],
+                            )),
+                            timeout=1.0,
+                        )
+                        await asyncio.wait_for(
+                            bus.call(Message(
+                                destination="org.kde.kglobalaccel",
+                                path="/kglobalaccel",
+                                interface="org.kde.KGlobalAccel",
+                                member="unregister",
+                                signature="ss",
+                                body=[action[0], action[1]],
+                            )),
+                            timeout=1.0,
+                        )
+                    except Exception:
+                        pass
+                try:
+                    bus.disconnect()
+                except Exception:
+                    pass
+
+        handled = asyncio.run(_session())
+        if triggered:
+            self._fire_if_current(stop_event)
+        return handled
+
     def stop(self) -> None:
         with self._lock:
             self._active = False
@@ -168,13 +316,63 @@ class EnterKeyWatcher:
             self._stop_event = None
             listener = self._pynput_listener
             self._pynput_listener = None
-        if stop_event is not None:
-            stop_event.set()
+            if stop_event is not None:
+                stop_event.set()
         if listener is not None:
             try:
                 listener.stop()
             except Exception:
                 pass
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
+            thread.join(timeout=0.5)
+
+    @classmethod
+    def cleanup_stale_kde_grab(cls) -> None:
+        """Best-effort release of any leftover transient Enter grab from a crashed run."""
+        if not cls._is_kde_session():
+            return
+        try:
+            import asyncio
+            from dbus_next import Message
+            from dbus_next.aio import MessageBus
+
+            action = ["katip-recording", "stop_enter", "Kâtip", "Kaydı Enter ile bitir"]
+
+            async def _clean():
+                bus = await asyncio.wait_for(MessageBus().connect(), timeout=1.0)
+                try:
+                    await asyncio.wait_for(
+                        bus.call(Message(
+                            destination="org.kde.kglobalaccel",
+                            path="/kglobalaccel",
+                            interface="org.kde.KGlobalAccel",
+                            member="setInactive",
+                            signature="as",
+                            body=[action],
+                        )),
+                        timeout=1.0,
+                    )
+                    await asyncio.wait_for(
+                        bus.call(Message(
+                            destination="org.kde.kglobalaccel",
+                            path="/kglobalaccel",
+                            interface="org.kde.KGlobalAccel",
+                            member="unregister",
+                            signature="ss",
+                            body=[action[0], action[1]],
+                        )),
+                        timeout=1.0,
+                    )
+                finally:
+                    try:
+                        bus.disconnect()
+                    except Exception:
+                        pass
+
+            asyncio.run(_clean())
+        except Exception:
+            pass
 
     @staticmethod
     def _open_linux_keyboards() -> dict:
@@ -274,16 +472,8 @@ class EnterKeyWatcher:
                 except Exception:
                     pass
 
-        if triggered and not stop_event.is_set():
-            with self._lock:
-                if self._stop_event is stop_event:
-                    self._active = False
-                    self._stop_event = None
-            stop_event.set()
-            try:
-                self._on_enter()
-            except Exception as error:
-                print(f"[Hotkey] Enter stop callback error: {error}")
+        if triggered:
+            self._fire_if_current(stop_event)
 
     def _start_pynput(self, stop_event: threading.Event) -> None:
         if not HAS_PYNPUT or pynput_keyboard is None:
@@ -307,18 +497,21 @@ class EnterKeyWatcher:
                 )
                 if is_enter and not active_modifiers and not triggered:
                     triggered = True
-                    stop_event.set()
                 else:
                     return None
+            should_fire = False
             with self._lock:
-                if self._stop_event is stop_event:
+                if not stop_event.is_set() and self._stop_event is stop_event:
                     self._active = False
                     self._stop_event = None
                     self._pynput_listener = None
-            try:
-                self._on_enter()
-            except Exception as error:
-                print(f"[Hotkey] Enter stop callback error: {error}")
+                    stop_event.set()
+                    should_fire = True
+            if should_fire:
+                try:
+                    self._on_enter()
+                except Exception as error:
+                    print(f"[Hotkey] Enter stop callback error: {error}")
             return False
 
         def on_release(key):
@@ -392,6 +585,7 @@ class HotkeyManager:
         self._macos_combo = None
         self._macos_enter_armed = False
         self._enter_watcher = EnterKeyWatcher(self._trigger_enter_stop)
+        EnterKeyWatcher.cleanup_stale_kde_grab()
 
     def _trigger_enter_stop(self) -> None:
         if self.on_release:

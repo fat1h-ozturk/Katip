@@ -107,23 +107,23 @@ class TrayIcon(QSystemTrayIcon):
         self.menu.addAction(self.status_action)
 
         # Toggle action
-        self.toggle_action = QAction("🎙️ Kaydı Başlat / Durdur", self)
+        self.toggle_action = QAction("Kaydı Başlat / Durdur", self)
         self.toggle_action.triggered.connect(self.toggle_requested.emit)
         self.menu.addAction(self.toggle_action)
 
         self.menu.addSeparator()
 
         # Modes submenu
-        modes_menu = self.menu.addMenu("🎯 Yazma Modu")
+        modes_menu = self.menu.addMenu("Yazma Modu")
         self.mode_group = QActionGroup(self)
         self.mode_group.setExclusive(True)
 
         mode_definitions = [
-            ("dictation", "✍️ Doğal Dikte"),
-            ("chat", "💬 Hızlı Mesajlaşma (Chat)"),
-            ("email", "✉️ Resmi E-Posta"),
-            ("prompt", "🤖 AI Prompt Oluşturucu"),
-            ("bullets", "📝 Madde İmleri (Notlar)"),
+            ("dictation", "Doğal Dikte"),
+            ("chat", "Hızlı Mesajlaşma (Chat)"),
+            ("email", "Resmi E-Posta"),
+            ("prompt", "AI Prompt Oluşturucu"),
+            ("bullets", "Madde İmleri (Notlar)"),
         ]
 
         self.mode_actions = {}
@@ -139,11 +139,11 @@ class TrayIcon(QSystemTrayIcon):
         self.menu.addSeparator()
 
         # Settings action
-        self.settings_action = QAction("⚙️ Ayarlar...", self)
+        self.settings_action = QAction("Ayarlar...", self)
         self.settings_action.triggered.connect(self.settings_requested.emit)
         self.menu.addAction(self.settings_action)
 
-        self.update_action = QAction("🔄 Güncelleme Denetle", self)
+        self.update_action = QAction("Güncelleme Denetle", self)
         self.update_action.triggered.connect(self.update_check_requested.emit)
         self.menu.addAction(self.update_action)
 
@@ -156,7 +156,7 @@ class TrayIcon(QSystemTrayIcon):
         self.menu.addAction(cancel_action)
 
         # Quit action
-        self.quit_action = QAction("❌ Çıkış", self)
+        self.quit_action = QAction("Çıkış", self)
         self.quit_action.triggered.connect(self.quit_requested.emit)
         self.menu.addAction(self.quit_action)
 
@@ -177,12 +177,12 @@ class TrayIcon(QSystemTrayIcon):
             self.setIcon(self.icon_recording)
             self.setToolTip("Kâtip (Kayıt Yapılıyor...)")
             self.status_action.setText("Durum: Dinleniyor...")
-            self.toggle_action.setText("⏹️ Kaydı Durdur")
+            self.toggle_action.setText("Kaydı Durdur")
         else:
             self.setIcon(self.icon_idle)
             self.setToolTip("Kâtip (Hazır)")
             self.status_action.setText("Kâtip: Hazır")
-            self.toggle_action.setText("🎙️ Kaydı Başlat / Durdur")
+            self.toggle_action.setText("Kaydı Başlat / Durdur")
 
     def set_active_mode(self, mode: str) -> None:
         self.current_mode = mode

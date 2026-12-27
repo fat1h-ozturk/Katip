@@ -54,20 +54,24 @@ class LayerOverlayController(QObject):
         self._timer.start(1500)
 
     def _read_ready(self):
-        if not self.process or self._dead:
+        if not self.process or self._dead or self._closing:
             return
         self._stdout.extend(bytes(self.process.readAllStandardOutput()))
         if len(self._stdout) > 1024:
             self._failed()
             return
-        if b'READY\n' in self._stdout:
+        if not self._ready and b'READY\n' in self._stdout:
             self._ready = True
             self._timer.stop()
             if self._last:
-                self._send_cmd(self._last)
+                if (self._last.startswith(('SUCCESS', 'ERROR'))
+                        and self.fallback.state == 'hidden'):
+                    self._last = None
+                else:
+                    self._send_cmd(self._last)
 
     def _failed(self, *_):
-        if self._closing:
+        if self._closing or self._dead:
             return
         self._ready = False
         self._dead = True
@@ -76,6 +80,13 @@ class LayerOverlayController(QObject):
             self.process.kill()
         # The Qt indicator has retained its current state throughout.
         if self._last and self._last != 'HIDE' and self.fallback.state != 'hidden':
+            anim_timer = getattr(self.fallback, '_anim_timer', None)
+            if anim_timer is not None and (
+                self.fallback.state in ('recording', 'processing', 'success')
+                or getattr(self.fallback, '_fading_in', False)
+                or getattr(self.fallback, '_fading_out', False)
+            ):
+                anim_timer.start(16)
             self.fallback._show_overlay()
 
     def _send_cmd(self, command):
@@ -100,6 +111,9 @@ class LayerOverlayController(QObject):
             method(*args)
         finally:
             self.fallback._show_overlay = show
+            anim_timer = getattr(self.fallback, '_anim_timer', None)
+            if anim_timer is not None:
+                anim_timer.stop()
 
     def show_recording(self, mode):
         self.current_mode = mode

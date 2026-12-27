@@ -204,7 +204,7 @@ class HotkeyRecorderWidget(QLineEdit):
         self._recording = True
         self._held_modifiers = []
         self._max_held_modifiers = set()
-        self.setText("🎹 Bir tuş kombinasyonuna basın...")
+        self.setText("Bir tuş kombinasyonuna basın...")
         self.setStyleSheet(self._RECORDING_STYLE)
 
     def _stop_recording(self, cancel: bool = False):
@@ -221,4 +221,4 @@ class HotkeyRecorderWidget(QLineEdit):
             sorted_modifiers = sorted(self._held_modifiers, key=lambda m: _MODIFIER_ORDER.get(m, 99))
             self.setText("+".join(sorted_modifiers) + "+...")
         else:
-            self.setText("🎹 Bir tuş kombinasyonuna basın...")
+            self.setText("Bir tuş kombinasyonuna basın...")

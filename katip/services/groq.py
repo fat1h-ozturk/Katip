@@ -64,6 +64,37 @@ _WHISPER_PHANTOM_PHRASES = frozenset({
 })
 
 
+_TRAILING_SUBTITLE_RE = re.compile(
+    r"(?:\s+|^)(?:altyazı\s+m\.?\s*k\.?|subtitles\s+by\s+[^\n.!?]+)[.!?]*\s*$",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def _strip_trailing_whisper_phantom(raw_text: str, segments: tuple[dict, ...]) -> str:
+    """Strip common trailing YouTube subtitle stamps appended by Whisper on trailing silence."""
+    text = (raw_text or "").strip()
+    if not text:
+        return text
+    # 1. Strip trailing low-confidence phantom segment when real speech precedes it
+    if len(segments) >= 2:
+        last_seg = segments[-1]
+        last_text = (last_seg.get("text") or "").strip()
+        prob = last_seg.get("no_speech_prob")
+        if (
+            last_text
+            and isinstance(prob, (int, float))
+            and prob >= 0.45
+            and _normalize_phrase(last_text) in _WHISPER_PHANTOM_PHRASES
+            and text.endswith(last_text)
+        ):
+            trimmed = text[:-len(last_text)].rstrip()
+            if trimmed:
+                text = trimmed
+    # 2. Strip unambiguous trailing subtitle credit stamp (e.g. "Altyazı M.K.")
+    cleaned = _TRAILING_SUBTITLE_RE.sub("", text).strip()
+    return cleaned if cleaned else text
+
+
 def _normalize_phrase(text: str) -> str:
     cleaned = re.sub(r"[^\w\s]", " ", (text or "").lower(), flags=re.UNICODE)
     return " ".join(cleaned.split())
@@ -228,6 +259,7 @@ class GroqService:
         if _is_whisper_hallucination(raw, segments, vocabulary, aliases):
             self.diagnostics.event("failed", stage="stt", code="NO_SPEECH")
             raise ProviderError("NO_SPEECH", "stt", "Konuşma algılanamadı (sessizlik veya ortam gürültüsü).")
+        raw = _strip_trailing_whisper_phantom(raw, segments)
         publish_transcript(self, raw, mode, vocabulary, language, aliases)
         result = self.format_transcript(raw, mode, vocabulary, language, aliases, timeout,
                                         segments, omitted)

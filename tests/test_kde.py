@@ -49,7 +49,17 @@ def test_installs_rule_without_losing_other_rules(kconfig):
     assert values["personal-rule", "acceptfocus"] == "true"
     assert values["KatipOverlay", "acceptfocus"] == "false"
     assert values["KatipOverlay", "above"] == "true"
+    assert values["KatipOverlay", "skiptaskbar"] == "true"
     assert writes[-1][:2] == ("General", "rules")
+    reload.assert_called_once()
+
+
+def test_sets_top_center_position_when_screen_available(kconfig, monkeypatch):
+    values, _, reload = kconfig
+    monkeypatch.setattr(kde, "_top_center_position", lambda: "636,28")
+    assert kde.ensure_overlay_rule()
+    assert values["KatipOverlay", "position"] == "636,28"
+    assert values["KatipOverlay", "positionrule"] == "2"
     reload.assert_called_once()
 
 

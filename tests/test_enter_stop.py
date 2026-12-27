@@ -15,6 +15,8 @@ from katip.config import ConfigManager
 from katip.hotkey import EnterKeyWatcher, HotkeyManager
 from katip.platform.target import Target
 
+_ORIGINAL_KDE_ENTER_GRAB = EnterKeyWatcher._run_kde_enter_grab
+
 
 class _FakeEcodes:
     EV_KEY = 1
@@ -144,13 +146,53 @@ def test_linux_enter_watcher_passive_ignores_ydotool_and_fires_once(monkeypatch)
     fired = []
     watcher = EnterKeyWatcher(lambda: fired.append("enter"))
     stop_event = threading.Event()
+    watcher._stop_event = stop_event
+    watcher._active = True
     watcher._run_linux(stop_event)
 
     assert fired == ["enter"]
+    assert watcher.is_active is False
     assert ydotool.closed is True
     assert mouse.closed is True
     assert keyboard.closed is True
     assert keyboard.grabbed is False
+
+
+def test_linux_enter_watcher_does_not_fire_stale_callback_after_stop(monkeypatch):
+    keyboard = _FakeDevice(
+        "/dev/input/event2",
+        "USB Keyboard",
+        [_FakeEcodes.KEY_A, _FakeEcodes.KEY_ENTER],
+        events=[[_ev(_FakeEcodes.KEY_ENTER, 1)]],
+    )
+    fake_evdev = SimpleNamespace(
+        list_devices=lambda: [keyboard.path],
+        InputDevice=lambda path: keyboard,
+    )
+
+    fired = []
+    watcher = EnterKeyWatcher(lambda: fired.append("enter"))
+    stop_event = threading.Event()
+    watcher._stop_event = stop_event
+    watcher._active = True
+
+    orig_close = keyboard.close
+
+    def close_and_stop():
+        # Simulate stop() arriving after Enter was read but before _on_enter runs.
+        watcher.stop()
+        orig_close()
+
+    keyboard.close = close_and_stop
+
+    monkeypatch.setattr(hotkey_module, "HAS_EVDEV", True)
+    monkeypatch.setattr(hotkey_module, "evdev", fake_evdev)
+    monkeypatch.setattr(hotkey_module, "ecodes", _FakeEcodes)
+    monkeypatch.setattr(hotkey_module.select, "select", lambda r, w, x, t: (r, [], []))
+
+    watcher._run_linux(stop_event)
+    assert fired == []
+    assert watcher.is_active is False
 
 
 def test_linux_enter_watcher_stop_closes_devices_without_firing(monkeypatch):
@@ -239,6 +281,48 @@ def test_pynput_enter_watcher_modifier_and_single_fire(monkeypatch):
     # A second Enter does not fire again.
     assert listener.on_press(enter_key) is False
     assert fired == ["enter"]
+
+
+def test_pynput_enter_watcher_does_not_fire_stale_callback_after_stop(monkeypatch):
+    enter_key = SimpleNamespace(name="enter")
+    created = {}
+
+    class _FakeListener:
+        def __init__(self, on_press, on_release):
+            self.on_press = on_press
+            self.on_release = on_release
+            created["listener"] = self
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    fake_pynput = SimpleNamespace(
+        Key=SimpleNamespace(enter=enter_key),
+        Listener=_FakeListener,
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(hotkey_module, "HAS_PYNPUT", True)
+    monkeypatch.setattr(hotkey_module, "pynput_keyboard", fake_pynput)
+
+    fired = []
+    watcher = EnterKeyWatcher(lambda: fired.append("enter"))
+    watcher.start()
+    listener = created["listener"]
+
+    # Stop (and even re-arm a new watcher session) before the old listener delivers Enter.
+    watcher.stop()
+    assert listener.on_press(enter_key) is False
+    assert fired == []
+
+    # Simulate stale listener whose stop_event was not yet checked before stop() replaced _stop_event.
+    watcher.start()
+    new_listener = created["listener"]
+    watcher._stop_event = threading.Event()  # simulate newer session owning the watcher
+    assert new_listener.on_press(enter_key) is False
+    assert fired == []
 
 
 def test_hotkey_manager_enter_trigger_and_macos_arming(monkeypatch):
@@ -344,3 +428,59 @@ def test_katip_app_arms_enter_watcher_only_while_recording(tmp_path, monkeypatch
         app._pool.shutdown(wait=True, cancel_futures=True)
         app.pill.close()
         app.tray.hide()
+
+
+def test_kde_transient_enter_grab_swallows_and_unregisters(monkeypatch):
+    import asyncio
+    from dbus_next import Message, MessageType
+
+    class FakeKdeBus:
+        def __init__(self):
+            self.connected = True
+            self.calls = []
+            self.handler = None
+
+        def add_message_handler(self, handler):
+            self.handler = handler
+
+        async def connect(self):
+            return self
+
+        def disconnect(self):
+            self.connected = False
+
+        async def call(self, message):
+            self.calls.append((message.member, list(message.body)))
+            if message.member == "setShortcut":
+                # Emit globalShortcutPressed right after registration
+                def emit_press():
+                    self.handler(Message(
+                        message_type=MessageType.SIGNAL,
+                        path="/component/katip_recording",
+                        interface="org.kde.kglobalaccel.Component",
+                        member="globalShortcutPressed",
+                        signature="ssx",
+                        body=["katip-recording", "stop_enter", 12345],
+                    ))
+                asyncio.get_running_loop().call_later(0.01, emit_press)
+                return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[[0x01000004, 0x01000005]])
+            return SimpleNamespace(message_type=MessageType.METHOD_RETURN, body=[True])
+
+    fake_bus = FakeKdeBus()
+    monkeypatch.setattr("dbus_next.aio.MessageBus", lambda: fake_bus)
+
+    fired = []
+    watcher = EnterKeyWatcher(lambda: fired.append("enter"))
+    stop_event = threading.Event()
+    watcher._stop_event = stop_event
+    watcher._active = True
+
+    handled = _ORIGINAL_KDE_ENTER_GRAB(watcher, stop_event)
+    assert handled is True
+    assert fired == ["enter"]
+    members = [m for m, _ in fake_bus.calls]
+    assert "doRegister" in members
+    assert "setShortcut" in members
+    assert "setInactive" in members
+    assert "unregister" in members
+    assert not fake_bus.connected
