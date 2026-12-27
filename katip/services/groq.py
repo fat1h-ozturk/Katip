@@ -86,11 +86,13 @@ def _is_whisper_hallucination(
     if all(p >= 0.70 for p in probs):
         return True
     logprobs = [seg["avg_logprob"] for seg in segments if isinstance(seg.get("avg_logprob"), (int, float))]
+    if logprobs and all(lp <= -1.0 for lp in logprobs) and all(p >= 0.25 for p in probs):
+        return True
     if all(p >= 0.50 for p in probs) and logprobs and all(lp <= -0.85 for lp in logprobs):
         return True
-    if all(p >= 0.45 for p in probs):
-        if norm in _WHISPER_PHANTOM_PHRASES:
-            return True
+    if all(p >= 0.25 for p in probs) and norm in _WHISPER_PHANTOM_PHRASES:
+        return True
+    if all(p >= 0.40 for p in probs):
         vocab_words = set()
         for term in list(custom_vocabulary or ()) + list((vocabulary_aliases or {}).values()):
             vocab_words.update(_normalize_phrase(term).split())

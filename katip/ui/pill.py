@@ -82,17 +82,32 @@ class FloatingPill(QWidget):
         self._phase1 = 0.0
         self._phase2 = 0.0
 
-        # Precomputed dot-matrix tables (avoids per-frame allocations at 60 FPS)
-        self._matrix_cols = 34
-        self._matrix_rows = 7
+        # Precomputed dense dot-matrix tables (56x11 fine grid, zero per-frame allocations)
+        self._matrix_cols = 56
+        self._matrix_rows = 11
         self._col_u = [c / (self._matrix_cols - 1) for c in range(self._matrix_cols)]
-        self._col_fade = [math.sin(math.pi * u) ** 0.75 for u in self._col_u]
-        self._dot_brushes = [
-            QBrush(QColor(250, 250, 250, int(18 + (i / 15.0) * 237)))
-            for i in range(16)
+        self._col_fade = [math.sin(math.pi * u) ** 0.65 for u in self._col_u]
+        self._row_vignette = [
+            0.35 + 0.65 * math.sin(math.pi * (r / (self._matrix_rows - 1)))
+            for r in range(self._matrix_rows)
         ]
-        self._dot_radii = [1.15 + (i / 15.0) * 0.65 for i in range(16)]
-        self._matrix_bg_brush = QBrush(QColor(161, 161, 170, 34))
+        # 24-level luminance palette (dim zinc matrix -> luminous pure white core)
+        self._dot_brushes = []
+        self._dot_radii = []
+        for i in range(24):
+            t = i / 23.0
+            if i < 4:
+                # Subtle cool-gray background matrix
+                alpha = int(14 + i * 10)
+                self._dot_brushes.append(QBrush(QColor(161, 161, 170, alpha)))
+            else:
+                alpha = int(55 + (t ** 1.15) * 200)
+                self._dot_brushes.append(QBrush(QColor(255, 255, 255, min(255, alpha))))
+            self._dot_radii.append(0.92 + (t ** 1.2) * 0.48)
+
+        # Lookup table for Gaussian strand falloff (distance 0.0 .. 4.0 in 0.05 steps)
+        self._falloff_lut1 = [math.exp(-((k * 0.05) ** 2) / 1.25) for k in range(81)]
+        self._falloff_lut2 = [math.exp(-((k * 0.05) ** 2) / 1.45) * 0.88 for k in range(81)]
 
         # Dragging support
         self._drag_pos = QPoint()
@@ -108,7 +123,7 @@ class FloatingPill(QWidget):
         self._hide_timer.timeout.connect(self.hide_pill)
 
         self._tick_counter = 0
-        self.resize(300, 52)
+        self.resize(320, 54)
         self._center_on_screen()
 
     def _center_on_screen(self) -> None:
@@ -216,87 +231,98 @@ class FloatingPill(QWidget):
         event.accept()
 
     def _draw_dot_matrix_wave(self, painter: QPainter, area: QRectF) -> None:
-        """Draws a 34x7 dark-zinc dot matrix with two intersecting glowing wave strands."""
+        """Draws a dense 56x11 dot matrix with two silky intersecting glowing wave strands."""
         cols = self._matrix_cols
         rows = self._matrix_rows
         col_step = area.width() / (cols - 1)
         row_step = area.height() / (rows - 1)
         center_row = (rows - 1) / 2.0
-        half_rows = center_row
+        half_rows = center_row * 0.92
 
-        amp = 0.14 + self._smooth_level * 0.82
+        # Quiet state stays calm near center (like 00:00); speaking expands into rich dual waves
+        amp = 0.08 + self._smooth_level * 0.88
         p1 = self._phase1
         p2 = self._phase2
         brushes = self._dot_brushes
         radii = self._dot_radii
         col_u = self._col_u
         col_fade = self._col_fade
+        row_vig = self._row_vignette
+        lut1 = self._falloff_lut1
+        lut2 = self._falloff_lut2
+        x0 = area.x()
+        y0 = area.y()
 
         painter.setPen(Qt.PenStyle.NoPen)
 
         for c in range(cols):
-            u = col_u[c]
             fade = col_fade[c]
-            if fade <= 0.04:
+            if fade <= 0.05:
                 continue
-            cx = area.x() + c * col_step
+            u = col_u[c]
+            cx = x0 + c * col_step
             local_amp = amp * fade
 
+            # Two weaving multi-harmonic strands with shifting crests
             y1 = center_row + local_amp * half_rows * (
-                0.65 * math.sin(u * 6.2 - p1)
-                + 0.35 * math.sin(u * 11.5 - p1 * 1.6)
+                0.55 * math.sin(u * 6.8 - p1)
+                + 0.30 * math.sin(u * 12.5 - p1 * 1.45 + 0.7)
+                + 0.15 * math.cos(u * 18.0 + p2)
             )
             y2 = center_row + local_amp * half_rows * (
-                0.60 * math.sin(u * 5.0 + p2 + 1.8)
-                + 0.40 * math.cos(u * 9.8 - p2 * 1.3)
+                0.55 * math.sin(u * 5.6 + p2 + 2.1)
+                + 0.30 * math.cos(u * 10.8 - p1 * 1.15)
+                + 0.15 * math.sin(u * 15.5 - p2 * 1.7)
             )
 
             for r in range(rows):
                 d1 = abs(r - y1)
                 d2 = abs(r - y2)
-                i1 = 1.0 - (d1 / 1.35) if d1 < 1.35 else 0.0
-                i2 = (1.0 - (d2 / 1.45)) * 0.82 if d2 < 1.45 else 0.0
+                i1 = lut1[int(d1 * 20.0)] if d1 < 4.0 else 0.0
+                i2 = lut2[int(d2 * 20.0)] if d2 < 4.0 else 0.0
 
-                if i1 > 0.0 or i2 > 0.0:
+                if i1 > 0.04 or i2 > 0.04:
                     peak = i1 if i1 >= i2 else i2
                     overlap = i2 if i1 >= i2 else i1
-                    intensity = min(1.0, peak + 0.25 * overlap) * fade
-                    idx = int(intensity * 15.0)
-                    if idx > 15:
-                        idx = 15
-                    rad = radii[idx]
-                    painter.setBrush(brushes[idx])
+                    intensity = min(1.0, peak + 0.30 * overlap) * fade
+                    idx = 3 + int(intensity * 20.0)
+                    if idx > 23:
+                        idx = 23
                 else:
-                    # Subtle background dot matrix faded toward left/right edges
-                    bg_idx = 1 if fade > 0.55 else 0
-                    rad = 1.05
-                    painter.setBrush(brushes[bg_idx])
+                    # Faint vignetted dot grid in the background
+                    bg_level = fade * row_vig[r]
+                    if bg_level < 0.18:
+                        continue
+                    idx = 2 if bg_level > 0.65 else (1 if bg_level > 0.38 else 0)
 
-                cy = area.y() + r * row_step
+                rad = radii[idx]
+                cy = y0 + r * row_step
+                painter.setBrush(brushes[idx])
                 painter.drawEllipse(QRectF(cx - rad, cy - rad, rad * 2.0, rad * 2.0))
 
     def _draw_processing_dots(self, painter: QPainter, area: QRectF) -> None:
-        """Draws a calm sweeping dot-matrix shimmer during processing."""
-        cols = 14
-        rows = 5
+        """Draws a calm dense dot-matrix shimmer during processing."""
+        cols = 20
+        rows = 7
         col_step = area.width() / (cols - 1)
         row_step = area.height() / (rows - 1)
         sweep = (math.sin(self._phase1 * 0.85) + 1.0) * 0.5
         brushes = self._dot_brushes
+        radii = self._dot_radii
 
         painter.setPen(Qt.PenStyle.NoPen)
         for c in range(cols):
             u = c / (cols - 1)
             fade = math.sin(math.pi * u) ** 0.7
             dist = abs(u - sweep)
-            glow = max(0.0, 1.0 - dist / 0.28) * fade
-            idx = min(15, int(glow * 14.0))
-            rad = 1.05 + (idx / 15.0) * 0.5
+            glow = max(0.0, 1.0 - dist / 0.26) * fade
+            base_idx = int(glow * 21.0)
             cx = area.x() + c * col_step
             for r in range(rows):
-                row_weight = 1.0 - abs(r - 2.0) * 0.22
-                r_idx = min(15, max(0, int(idx * row_weight)))
-                painter.setBrush(brushes[r_idx])
+                row_weight = 1.0 - abs(r - 3.0) * 0.18
+                idx = min(23, max(0, int(base_idx * row_weight)))
+                rad = radii[idx]
+                painter.setBrush(brushes[idx])
                 cy = area.y() + r * row_step
                 painter.drawEllipse(QRectF(cx - rad, cy - rad, rad * 2.0, rad * 2.0))
 
@@ -345,17 +371,8 @@ class FloatingPill(QWidget):
 
         # State Specific Indicators
         if self.state == "recording":
-            # Subtle pulsing recording dot beside mode badge
-            dot_pulse = (math.sin(self._tick_counter * 0.22) + 1.0) / 2.0
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(QColor(239, 68, 68, int(40 + dot_pulse * 45))))
-            dot_cx = rect.x() + 77.0
-            painter.drawEllipse(QRectF(dot_cx - 6.0, center_y - 6.0, 12.0, 12.0))
-            painter.setBrush(QBrush(QColor(239, 68, 68, int(195 + dot_pulse * 60))))
-            painter.drawEllipse(QRectF(dot_cx - 3.2, center_y - 3.2, 6.4, 6.4))
-
-            # Wide Dot-Matrix Dual-Strand Audio Waveform
-            wave_rect = QRectF(rect.x() + 90.0, rect.y() + 8.0, rect.width() - 104.0, rect.height() - 16.0)
+            # Wide Dense Dot-Matrix Dual-Strand Audio Waveform (no red dot)
+            wave_rect = QRectF(rect.x() + 74.0, rect.y() + 6.0, rect.width() - 86.0, rect.height() - 12.0)
             self._draw_dot_matrix_wave(painter, wave_rect)
 
         elif self.state == "processing":

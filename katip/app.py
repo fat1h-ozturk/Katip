@@ -500,7 +500,10 @@ class KatipApp:
             # The session state names the stage that was running when the job failed.
             self.diagnostics.event("failed", stage=self.session.state.value,
                                    code=str(event.value).split("]")[0].lstrip("["))
-            self._on_processing_error(event.value)
+            if str(event.value).startswith("[NO_SPEECH]"):
+                self._on_no_speech()
+            else:
+                self._on_processing_error(event.value)
         elif event.kind == "transcript":
             self.last_groq_result = event.value
             self.last_text = event.value.text
@@ -511,7 +514,7 @@ class KatipApp:
             if error:
                 self._on_processing_error(error)
             elif not audio or len(audio) < 3200:
-                self._on_processing_error("[NO_SPEECH] Ses algılanamadı; ham kayıt korunuyor.")
+                self._on_no_speech()
             else:
                 self._start_processing(audio)
         elif event.kind == "processed":
@@ -602,6 +605,16 @@ class KatipApp:
         self.last_error = ""
         self.sound.play("success")
         self.pill.show_success(latency=latency)
+
+    def _on_no_speech(self) -> None:
+        """Silently discard empty/ambient-only recordings so the next hotkey starts cleanly."""
+        self._set_recording_active(False)
+        self.session.transition(State.ERROR)
+        self.recorder.discard_audio()
+        self.pending_audio = b""
+        self.last_error = ""
+        self.tray.set_recording(False)
+        self.pill.hide_pill()
 
     def _on_processing_error(self, error_message: str) -> None:
         self._set_recording_active(False)

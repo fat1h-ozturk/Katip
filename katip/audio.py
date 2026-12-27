@@ -422,10 +422,13 @@ class AudioRecorder:
         for i in range(frame_count):
             frame = raw_pcm[i * frame_size:(i + 1) * frame_size]
             try:
-                flags.append(self._vad.is_speech(frame.ljust(frame_size, b"\0"), self.SAMPLE_RATE))
+                is_speech = self._vad.is_speech(frame.ljust(frame_size, b"\0"), self.SAMPLE_RATE)
             except Exception:
-                flags.append(True)
-        if sum(flags) < 3:
+                is_speech = True
+            if is_speech and self._compute_rms(frame) < 0.004:
+                is_speech = False
+            flags.append(is_speech)
+        if sum(flags) < 4:
             return b""
         padding = padding_ms // 30
         first = max(0, flags.index(True) - padding)
@@ -439,7 +442,7 @@ class AudioRecorder:
             near = any(flags[max(0, i - padding):min(frame_count, i + padding + 1)])
             output.extend(frame if near else b"\0" * len(frame))
         # Reject near-silent ambient hiss before AGC amplifies it up to 12x.
-        if self._compute_rms(bytes(speech_only)) < 0.002:
+        if self._compute_rms(bytes(speech_only)) < 0.006:
             return b""
         return self._normalize_pcm(bytes(output))
 
